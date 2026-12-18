@@ -1,0 +1,6 @@
+{
+  "name": "RelayChat",
+  "description": "Mobile-first chat client for custom OpenAI-compatible /v1/chat/completions API servers with configurable Base URL, API Key, and Model Name.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
