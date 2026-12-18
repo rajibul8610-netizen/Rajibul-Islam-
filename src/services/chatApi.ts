@@ -22,7 +22,11 @@ function resolveApiBase(backendUrl: string): string {
 
 async function parseError(res: Response, fallback: string): Promise<string> {
   try {
-    const data = (await res.json()) as { error?: string; message?: string };
+    const text = await res.text();
+    if (!text || text.trim().startsWith('<!DOCTYPE') || text.trim().startsWith('<html')) {
+      return 'সার্ভার URL সঠিক নয় অথবা ব্যাকএণ্ড সার্ভার অফলাইন আছে। Admin Panel থেকে সঠিক Backend Server URL সেট করুন।';
+    }
+    const data = JSON.parse(text) as { error?: string; message?: string };
     return data.error || data.message || fallback;
   } catch {
     return `${fallback} (HTTP ${res.status})`;

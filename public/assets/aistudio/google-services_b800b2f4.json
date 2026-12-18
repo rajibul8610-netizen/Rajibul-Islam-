@@ -1,0 +1,68 @@
+{
+  "project_info": {
+    "project_number": "645965349191",
+    "project_id": "gen-lang-client-0346195566",
+    "storage_bucket": "gen-lang-client-0346195566.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:645965349191:android:c195eac50fdea36defcc62",
+        "android_client_info": {
+          "package_name": "com.rajibul8610.fraudalert"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "645965349191-iqfiaf08lc8at60bpsqna4fnbnkee0bo.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCuZoNjyivhuOTS2VincSSZwtWkcaSs_ek"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "645965349191-iqfiaf08lc8at60bpsqna4fnbnkee0bo.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:645965349191:android:a6176a3ecc489bddefcc62",
+        "android_client_info": {
+          "package_name": "com.relaychat.customapi"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "645965349191-iqfiaf08lc8at60bpsqna4fnbnkee0bo.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCuZoNjyivhuOTS2VincSSZwtWkcaSs_ek"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "645965349191-iqfiaf08lc8at60bpsqna4fnbnkee0bo.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

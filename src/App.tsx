@@ -1,4 +1,5 @@
 import { User } from 'firebase/auth';
+import { App as CapApp } from '@capacitor/app';
 import { Menu } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminPanelView } from './components/AdminPanelView';
@@ -187,6 +188,42 @@ export default function App() {
   }, [mode, user]);
 
   useEffect(() => {
+    let listener: { remove: () => void } | undefined;
+    void CapApp.addListener('backButton', () => {
+      if (pendingConfirm) {
+        setPendingConfirm(null);
+        return;
+      }
+      if (topUpOpen) {
+        setTopUpOpen(false);
+        setLimitExhaustedMode(null);
+        return;
+      }
+      if (mobileMenuOpen) {
+        setMobileMenuOpen(false);
+        return;
+      }
+      if (activeTab === 'settings' || activeTab === 'admin') {
+        setActiveTab('chat');
+        return;
+      }
+      if (activeTab === 'chat') {
+        setActiveTab('home');
+        return;
+      }
+      if (activeTab === 'home') {
+        void CapApp.exitApp();
+      }
+    }).then((h) => {
+      listener = h;
+    });
+
+    return () => {
+      listener?.remove();
+    };
+  }, [pendingConfirm, topUpOpen, mobileMenuOpen, activeTab]);
+
+  useEffect(() => {
     return subscribeToAuthState((nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
@@ -269,7 +306,20 @@ export default function App() {
     void refreshBridgeStatus();
     const onFocus = () => void refreshBridgeStatus();
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+
+    let stateListener: { remove: () => void } | undefined;
+    void CapApp.addListener('appStateChange', (state) => {
+      if (state.isActive) {
+        void refreshBridgeStatus();
+      }
+    }).then((h) => {
+      stateListener = h;
+    });
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      stateListener?.remove();
+    };
   }, []);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? threads[0];
