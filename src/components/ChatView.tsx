@@ -1,27 +1,59 @@
 import {
   AlertCircle,
-  ArrowUp,
+  ArrowLeft,
+  Bot,
   Check,
   Copy,
+  Lock,
+  Menu,
+  MessageSquare,
   RotateCcw,
-  Settings,
+  Send,
+  Shield,
   Square,
   Trash2,
+  Wallet,
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
-import { isSettingsConfigured, resolveCompletionsEndpoint } from '../services/chatApi';
-import { ApiSettings, ChatMessage } from '../types/chat';
+import {
+  AgentActionPlan,
+  AppMode,
+  ChatMessage,
+  DailyUsageState,
+  PublicProviderInfo,
+  SecurityValidationResult,
+} from '../types/chat';
+import { AgentPlanCard } from './AgentPlanCard';
 import { MessageContent } from './MessageContent';
+import { ModelSelector } from './ModelSelector';
+import { RobotMascot } from './RobotMascot';
 
 interface ChatViewProps {
   messages: ChatMessage[];
-  settings: ApiSettings;
+  providers: PublicProviderInfo[];
+  selectedProvider: PublicProviderInfo | null;
+  mode: AppMode;
+  usage: DailyUsageState;
+  limits: { chatFreeLimit: number; agentFreeLimit: number };
   isGenerating: boolean;
+  accessibilityEnabled: boolean;
+  isNativeAndroid: boolean;
+  onModeChange: (next: AppMode) => void;
+  onSelectProvider: (id: string) => void;
   onSendMessage: (text: string) => void;
   onStopGenerating: () => void;
   onRetryLast: () => void;
   onClearChat: () => void;
-  onOpenSettings: () => void;
+  onBackHome: () => void;
+  onOpenMenu: () => void;
+  onOpenAdmin?: () => void;
+  onOpenTopUp: () => void;
+  onOpenAccessibilitySettings: () => void;
+  onRequestExecutePlan: (
+    msgId: string,
+    plan: AgentActionPlan,
+    validation: SecurityValidationResult
+  ) => void;
 }
 
 function formatTime(timestamp: number): string {
@@ -33,13 +65,26 @@ function formatTime(timestamp: number): string {
 
 export function ChatView({
   messages,
-  settings,
+  providers,
+  selectedProvider,
+  mode,
+  usage,
+  limits,
   isGenerating,
+  accessibilityEnabled,
+  isNativeAndroid,
+  onModeChange,
+  onSelectProvider,
   onSendMessage,
   onStopGenerating,
   onRetryLast,
   onClearChat,
-  onOpenSettings,
+  onBackHome,
+  onOpenMenu,
+  onOpenAdmin,
+  onOpenTopUp,
+  onOpenAccessibilitySettings,
+  onRequestExecutePlan,
 }: ChatViewProps) {
   const [draft, setDraft] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -48,16 +93,9 @@ export function ChatView({
   const feedEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const configured = isSettingsConfigured(settings);
-
-  let resolvedEndpoint = '';
-  if (settings.baseUrl.trim()) {
-    try {
-      resolvedEndpoint = resolveCompletionsEndpoint(settings.baseUrl);
-    } catch {
-      resolvedEndpoint = settings.baseUrl.trim();
-    }
-  }
+  const hasActiveModel = Boolean(selectedProvider);
+  const chatRemaining = Math.max(0, limits.chatFreeLimit - usage.chatUsed);
+  const agentRemaining = Math.max(0, limits.agentFreeLimit - usage.agentUsed);
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -67,14 +105,16 @@ export function ChatView({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 136)}px`;
   }, [draft]);
 
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (isGenerating) return;
-    if (!configured) {
-      onOpenSettings();
+    if (!hasActiveModel) {
+      if (onOpenAdmin) {
+        onOpenAdmin();
+      }
       return;
     }
     const text = draft.trim();
@@ -101,115 +141,250 @@ export function ChatView({
   };
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 bg-slate-50 dark:bg-zinc-950">
-      {/* Desktop / Sub-header status strip */}
-      <div className="hidden lg:flex items-center justify-between px-6 py-3 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900">
-        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-zinc-400 min-w-0">
-          {configured ? (
-            <>
-              <span className="font-medium text-slate-800 dark:text-zinc-200 truncate">
-                {settings.model}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono truncate">{resolvedEndpoint}</span>
-            </>
-          ) : (
-            <span>No custom endpoint configured yet</span>
-          )}
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          {messages.length > 0 && (
-            confirmClear ? (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClearChat();
-                    setConfirmClear(false);
-                  }}
-                  className="min-h-[36px] px-3 rounded-lg text-xs font-medium bg-red-600 text-white hover:bg-red-700 transition-colors whitespace-nowrap"
-                >
-                  Confirm clear
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(false)}
-                  className="min-h-[36px] px-3 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmClear(true)}
-                className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Clear chat</span>
-              </button>
-            )
-          )}
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg text-xs font-medium text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap"
-          >
-            <Settings className="w-3.5 h-3.5" />
-            <span>API Settings</span>
-          </button>
-        </div>
-      </div>
+    <div className="relative flex flex-col flex-1 min-h-0 bg-slate-50 dark:bg-[#0A0B10]">
+      {/* Subtle Top Ambient Glow */}
+      <div
+        className="pointer-events-none absolute -top-20 right-0 w-72 h-72 rounded-full bg-indigo-600/15 blur-3xl"
+        aria-hidden="true"
+      />
 
-      {/* Messages Feed */}
-      <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
-        <div className="max-w-3xl mx-auto space-y-5">
-          {messages.length === 0 ? (
-            <div className="pt-8 sm:pt-14 pb-6">
-              {!configured ? (
-                <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 sm:p-8 shadow-sm">
-                  <h2 className="text-xl font-semibold text-slate-900 dark:text-zinc-100 text-balance">
-                    Connect your custom API endpoint
-                  </h2>
-                  <p className="mt-2 text-sm text-slate-600 dark:text-zinc-400 leading-relaxed">
-                    No built-in AI model is preloaded. Open Settings to enter your own
-                    OpenAI-compatible Base URL, API Key, and Model Name before sending messages.
-                  </p>
-                  <div className="mt-5 pt-5 border-t border-slate-100 dark:border-zinc-800 space-y-2 text-xs text-slate-500 dark:text-zinc-400">
-                    <div>
-                      <span className="font-medium text-slate-700 dark:text-zinc-300">Protocol:</span>{' '}
-                      <span className="font-mono">POST /v1/chat/completions</span>
-                    </div>
-                    <div>
-                      <span className="font-medium text-slate-700 dark:text-zinc-300">Storage:</span>{' '}
-                      Saved locally on your device only
-                    </div>
-                  </div>
-                  <div className="mt-6">
-                    <button
-                      type="button"
-                      onClick={onOpenSettings}
-                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors whitespace-nowrap"
-                    >
-                      <Settings className="w-4 h-4" />
-                      <span>Open Settings</span>
-                    </button>
-                  </div>
+      {/* Unified Sleek Screen 3 Header (Mobile + Desktop) */}
+      <header className="relative z-20 shrink-0 pt-safe border-b border-slate-200 dark:border-white/[0.07] bg-white/95 dark:bg-[#0E1018]/95 backdrop-blur-md">
+        <div className="px-3 sm:px-6 h-14 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={onBackHome}
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] shrink-0"
+              aria-label="Back to Home"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenMenu}
+              className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] shrink-0"
+              aria-label="Open menu"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+
+            <ModelSelector
+              providers={providers}
+              selectedProviderId={selectedProvider?.id ?? null}
+              mode={mode}
+              onSelectProvider={onSelectProvider}
+              onOpenAdmin={onOpenAdmin}
+            />
+          </div>
+
+          {/* Right: Quota + Clear + Robot Avatar (matching Screen 3 top-right mascot) */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenTopUp}
+              className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 sm:px-3 rounded-full text-[11px] sm:text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06] tabular-nums whitespace-nowrap"
+            >
+              <Wallet className="w-3.5 h-3.5 text-pink-500 dark:text-[#C8F32B]" />
+              <span className="hidden sm:inline">
+                Chat {chatRemaining}/{limits.chatFreeLimit} · Agent {agentRemaining}/{limits.agentFreeLimit} · Cr {usage.credits}
+              </span>
+              <span className="sm:hidden">
+                {mode === 'chat' ? chatRemaining : agentRemaining} · Cr {usage.credits}
+              </span>
+            </button>
+
+            {messages.length > 0 && (
+              confirmClear ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearChat();
+                      setConfirmClear(false);
+                    }}
+                    className="min-h-[32px] px-2.5 rounded-full text-[11px] font-semibold bg-red-600 text-white whitespace-nowrap"
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(false)}
+                    className="min-h-[32px] px-2 rounded-full text-[11px] text-slate-500 dark:text-slate-300 whitespace-nowrap"
+                  >
+                    Cancel
+                  </button>
                 </div>
               ) : (
-                <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 sm:p-8">
-                  <h2 className="text-xl font-semibold text-slate-900 dark:text-zinc-100 text-balance">
-                    Ready to chat
-                  </h2>
-                  <p className="mt-2 text-sm text-slate-600 dark:text-zinc-400">
-                    Messages are sent directly to your configured OpenAI-compatible server.
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(true)}
+                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                  aria-label="Clear chat"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )
+            )}
+
+            {onOpenAdmin ? (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                className="rounded-full p-0.5 hover:ring-2 hover:ring-[#C8F32B]/50 transition-all shrink-0"
+                aria-label="Open Admin Panel"
+              >
+                <RobotMascot size="sm" />
+              </button>
+            ) : (
+              <div className="rounded-full p-0.5 shrink-0" aria-hidden="true">
+                <RobotMascot size="sm" />
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Clean Chat Mode / Agent Mode Switch Strip */}
+        <div className="px-3 sm:px-6 pb-2.5">
+          <div className="max-w-3xl mx-auto flex items-center gap-1 p-1 rounded-full bg-slate-100 dark:bg-[#161822] border border-slate-200 dark:border-white/[0.06]">
+            <button
+              type="button"
+              onClick={() => onModeChange('chat')}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 min-h-[32px] px-3 rounded-full text-xs font-medium transition-colors whitespace-nowrap ${
+                mode === 'chat'
+                  ? 'bg-slate-900 text-white dark:bg-white dark:text-[#0A0B10]'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Chat Mode</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onModeChange('agent')}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 min-h-[32px] px-3 rounded-full text-xs font-medium transition-colors whitespace-nowrap ${
+                mode === 'agent'
+                  ? 'bg-slate-900 text-white dark:bg-[#C8F32B] dark:text-[#0A0B10]'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span>Agent Mode</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Messages Feed */}
+      <div className="relative z-10 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+        <div className="max-w-3xl mx-auto space-y-5">
+          {mode === 'agent' && isNativeAndroid && !accessibilityEnabled && (
+            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-200">
+                <Shield className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <div>
+                  <div className="font-semibold">Accessibility Service বন্ধ আছে</div>
+                  <p className="mt-0.5 opacity-90">
+                    WhatsApp, Facebook, Messenger বা TikTok অটোমেশন চালাতে Android Accessibility অনুমতি চালু করুন।
                   </p>
-                  <div className="mt-4 pt-4 border-t border-slate-100 dark:border-zinc-800 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-zinc-400">
-                    <span className="font-medium text-slate-800 dark:text-zinc-200">
-                      {settings.model}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono break-all">{resolvedEndpoint}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenAccessibilitySettings}
+                className="min-h-[40px] px-4 rounded-full bg-amber-500 hover:bg-amber-600 text-[#0A0B10] text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                Enable Accessibility
+              </button>
+            </div>
+          )}
+
+          {messages.length === 0 ? (
+            <div className="pt-2 pb-6">
+              {!hasActiveModel ? (
+                onOpenAdmin ? (
+                  <div className="rounded-3xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#161822] overflow-hidden shadow-sm">
+                    <div className="h-28 bg-gradient-to-r from-indigo-950 via-violet-900/80 to-[#161822] px-6 flex items-center justify-between">
+                      <div>
+                        <div className="text-[11px] font-mono uppercase tracking-widest text-indigo-200/80">
+                          Multi-Provider Gateway
+                        </div>
+                        <div className="text-xl font-bold text-white mt-0.5">
+                          BINISTA AI Setup
+                        </div>
+                      </div>
+                      <RobotMascot size="md" />
+                    </div>
+                    <div className="p-6 space-y-4">
+                      <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                        সুরক্ষিত Admin Panel থেকে যেকোনো OpenAI-compatible, Anthropic বা Gemini প্রোভাইডার ও API Key সেট করুন। আসল API Key কখনোই ইউজার অ্যাপে এক্সপোজ হবে না।
+                      </p>
+                      <button
+                        type="button"
+                        onClick={onOpenAdmin}
+                        className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 rounded-full bg-slate-900 dark:bg-[#C8F32B] text-white dark:text-[#0A0B10] text-sm font-semibold hover:opacity-95 transition-opacity whitespace-nowrap"
+                      >
+                        <Lock className="w-4 h-4" />
+                        <span>Open Admin Panel</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-3xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#161822] overflow-hidden shadow-sm">
+                    <div className="relative h-32 bg-gradient-to-br from-indigo-100 via-violet-100 to-slate-100 dark:from-[#C7C5F4]/25 dark:via-[#261D52] dark:to-[#161822] px-6 flex items-center justify-between overflow-hidden">
+                      <div className="relative z-10">
+                        <div className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white/90">
+                          {mode === 'chat' ? 'CHAT MODE' : 'AGENT MODE'}
+                        </div>
+                        <div className="text-xs font-semibold text-slate-600 dark:text-indigo-200/80 mt-0.5">
+                          BINISTA AI Assistant
+                        </div>
+                      </div>
+                      <RobotMascot size="md" />
+                    </div>
+                    <div className="p-5 sm:p-6 space-y-2">
+                      <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                        AI সেবা প্রস্তুত হচ্ছে
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/85 leading-relaxed">
+                        এই মুহূর্তে সার্ভার থেকে মডেল সংযোগ সক্রিয় করা হচ্ছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।
+                      </p>
+                    </div>
+                  </div>
+                )
+              ) : (
+                /* Screen 3 Editorial Feature Card */
+                <div className="rounded-3xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#161822] overflow-hidden shadow-sm">
+                  <div className="relative h-32 bg-gradient-to-br from-indigo-100 via-violet-100 to-slate-100 dark:from-[#C7C5F4]/25 dark:via-[#261D52] dark:to-[#161822] px-6 flex items-center justify-between overflow-hidden">
+                    <div className="relative z-10">
+                      <div className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white/90">
+                        {mode === 'chat' ? 'CHAT MODE' : 'AGENT MODE'}
+                      </div>
+                      <div className="text-xs font-mono text-slate-600 dark:text-indigo-200/80 mt-0.5">
+                        {selectedProvider?.displayName} · {selectedProvider?.modelName}
+                      </div>
+                    </div>
+                    <RobotMascot size="md" />
+                  </div>
+                  <div className="p-5 sm:p-6 space-y-3">
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                      {mode === 'chat'
+                        ? 'নির্ভুল বাংলা সহকারী প্রস্তুত'
+                        : 'নিরাপদ Android অটোমেশন প্রস্তুত'}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/85 leading-relaxed">
+                      {mode === 'chat'
+                        ? 'যেকোনো প্রশ্ন করুন—কম temperature (0.1–0.2) ব্যবহার করে বানানো তথ্য ছাড়াই পরিষ্কার উত্তর দেওয়া হবে।'
+                        : 'নির্দেশ দিন (যেমন: "WhatsApp-এ মাকে সালাম লিখে পাঠাও")। অনুমোদিত অ্যাপ ছাড়া বাকি সব অ্যাকশন হার্ড-কোডেডভাবে সুরক্ষিত।'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => onModeChange(mode === 'chat' ? 'agent' : 'chat')}
+                      className="text-xs font-semibold text-indigo-600 dark:text-[#C8F32B] hover:underline"
+                    >
+                      {mode === 'chat' ? 'Switch to Agent Mode' : 'Switch to Chat Mode'}
+                    </button>
                   </div>
                 </div>
               )}
@@ -218,85 +393,116 @@ export function ChatView({
             messages.map((msg, index) => {
               const isUser = msg.role === 'user';
               const isLast = index === messages.length - 1;
+              const isThinking = !isUser && isGenerating && isLast && !msg.content && !msg.error;
 
               return (
                 <div
                   key={msg.id}
                   className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                 >
+                  {/* Timestamp above bubble (matching Screen 3) */}
                   <div
-                    className={`max-w-[90%] sm:max-w-[82%] rounded-2xl px-4 py-3 ${
-                      isUser
-                        ? 'bg-blue-600 text-white'
-                        : msg.error
-                        ? 'bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-900 dark:text-red-200'
-                        : 'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100'
+                    className={`mb-1.5 px-1 flex items-center gap-2 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums ${
+                      !isUser ? 'pl-12' : ''
                     }`}
                   >
-                    {msg.error ? (
-                      <div className="flex items-start gap-2.5 text-sm">
-                        <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
-                        <div className="space-y-2">
-                          <p className="font-medium">Request failed</p>
-                          <p className="text-xs leading-relaxed opacity-90 break-words">
-                            {msg.content}
-                          </p>
-                          {isLast && !isGenerating && (
-                            <button
-                              type="button"
-                              onClick={onRetryLast}
-                              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-red-600 text-white text-xs font-medium hover:bg-red-700 transition-colors whitespace-nowrap"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              <span>Retry</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ) : (
-                      <MessageContent
-                        content={
-                          msg.content ||
-                          (isGenerating && isLast ? 'Waiting for response…' : '')
-                        }
-                        isUser={isUser}
-                      />
+                    <span>{formatTime(msg.createdAt)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{msg.mode === 'agent' ? 'Agent' : 'Chat'}</span>
+                    {!isUser && (msg.providerName || msg.model) && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate max-w-[160px]">
+                          {msg.providerName || msg.model}
+                        </span>
+                      </>
                     )}
                   </div>
 
-                  {/* Unboxed quiet metadata row */}
-                  <div className="mt-1.5 px-1 flex items-center gap-2 text-[11px] text-slate-400 dark:text-zinc-500 tabular-nums">
-                    <span>{formatTime(msg.createdAt)}</span>
-                    {!isUser && msg.model && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="truncate max-w-[180px]">{msg.model}</span>
-                      </>
+                  <div
+                    className={`flex items-end gap-2.5 max-w-[92%] sm:max-w-[84%] ${
+                      isUser ? 'flex-row-reverse' : 'flex-row'
+                    }`}
+                  >
+                    {!isUser && (
+                      <div className="shrink-0 mb-0.5">
+                        <RobotMascot size="sm" />
+                      </div>
                     )}
-                    {!isUser && !msg.error && msg.content && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyMessage(msg.id, msg.content)}
-                          className="inline-flex items-center gap-1 hover:text-slate-700 dark:hover:text-zinc-300 transition-colors py-1"
-                          aria-label="Copy message"
-                        >
-                          {copiedId === msg.id ? (
-                            <>
-                              <Check className="w-3 h-3 text-emerald-500" />
-                              <span>Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3 h-3" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </button>
-                      </>
-                    )}
+
+                    {/* Screen 3 Style: Crisp White User Bubble / Dark Assistant Bubble */}
+                    <div
+                      className={`rounded-2xl px-4 py-3 ${
+                        isUser
+                          ? 'bg-slate-900 text-white dark:bg-white dark:text-[#0A0B10] shadow-sm'
+                          : msg.error
+                          ? 'bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-900 dark:text-red-200'
+                          : 'bg-white dark:bg-[#1B1D29] border border-slate-200 dark:border-white/[0.08] text-slate-900 dark:text-slate-100'
+                      }`}
+                    >
+                      {msg.error ? (
+                        <div className="flex items-start gap-2.5 text-sm">
+                          <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                          <div className="space-y-2">
+                            <p className="font-medium">রিকোয়েস্ট ব্যর্থ হয়েছে</p>
+                            <p className="text-xs leading-relaxed opacity-90 break-words">
+                              {msg.content}
+                            </p>
+                            {isLast && !isGenerating && (
+                              <button
+                                type="button"
+                                onClick={onRetryLast}
+                                className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-full bg-red-600 text-white text-xs font-medium hover:bg-red-700 transition-colors whitespace-nowrap"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Retry</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ) : isThinking ? (
+                        <div className="flex items-center gap-1.5 py-1 px-1" aria-label="Thinking">
+                          <span className="w-2 h-2 rounded-full bg-slate-400 dark:bg-slate-300 animate-pulse" />
+                          <span className="w-2 h-2 rounded-full bg-slate-400 dark:bg-slate-300/70 animate-pulse" />
+                          <span className="w-2 h-2 rounded-full bg-slate-400 dark:bg-slate-300/40 animate-pulse" />
+                        </div>
+                      ) : !isUser && msg.agentPlan && msg.validation ? (
+                        <AgentPlanCard
+                          plan={msg.agentPlan}
+                          validation={msg.validation}
+                          executionLog={msg.executionLog}
+                          onRequestExecute={(plan, validation) =>
+                            onRequestExecutePlan(msg.id, plan, validation)
+                          }
+                        />
+                      ) : (
+                        <MessageContent content={msg.content} isUser={isUser} />
+                      )}
+                    </div>
                   </div>
+
+                  {!isUser && !msg.error && msg.content && (
+                    <div className="mt-1 pl-12">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyMessage(msg.id, msg.content)}
+                        className="inline-flex items-center gap-1 text-[11px] text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 transition-colors py-1"
+                        aria-label="Copy message"
+                      >
+                        {copiedId === msg.id ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-500" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })
@@ -305,41 +511,54 @@ export function ChatView({
         </div>
       </div>
 
-      {/* Thumb-zone Bottom Composer */}
-      <div className="shrink-0 border-t border-slate-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md px-3 py-2.5 sm:px-6 pb-safe">
+      {/* Screen 3 Style Pill Input + Separate Circular Electric Lime Send Button */}
+      <div className="relative z-20 shrink-0 px-3 py-3 sm:px-6 pb-safe bg-gradient-to-t from-slate-50 via-slate-50/95 to-transparent dark:from-[#0A0B10] dark:via-[#0A0B10]/95 dark:to-transparent">
         <form onSubmit={handleSubmit} className="max-w-3xl mx-auto">
-          {!configured && (
-            <div className="mb-2 flex items-center justify-between gap-3 px-1 text-xs text-amber-700 dark:text-amber-400">
-              <span className="truncate">Configure Base URL and Model Name in Settings to chat.</span>
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="font-medium underline underline-offset-2 whitespace-nowrap shrink-0"
-              >
-                Settings
-              </button>
+          {!hasActiveModel && (
+            <div className="mb-2 flex items-center justify-between gap-3 px-2 text-xs text-amber-700 dark:text-amber-400">
+              <span className="truncate">
+                {onOpenAdmin
+                  ? 'চ্যাট শুরু করতে Admin Panel থেকে একটি মডেল চালু করুন।'
+                  : 'এই মুহূর্তে কোনো মডেল সক্রিয় নেই। কিছুক্ষণ পর আবার চেষ্টা করুন।'}
+              </span>
+              {onOpenAdmin && (
+                <button
+                  type="button"
+                  onClick={onOpenAdmin}
+                  className="font-medium underline underline-offset-2 whitespace-nowrap shrink-0"
+                >
+                  Admin Panel
+                </button>
+              )}
             </div>
           )}
 
-          <div className="flex items-end gap-2 rounded-2xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 p-1.5 focus-within:border-blue-600 dark:focus-within:border-blue-500 transition-colors">
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={
-                configured
-                  ? 'Write a message…'
-                  : 'Set up your API endpoint in Settings first…'
-              }
-              className="flex-1 min-h-[44px] max-h-36 resize-none bg-transparent px-3 py-2.5 text-[15px] text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none"
-            />
+          <div className="flex items-end gap-2.5">
+            <div className="flex-1 flex items-end rounded-[26px] border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#161822] px-4 py-1 shadow-lg focus-within:border-slate-400 dark:focus-within:border-[#C8F32B]/60 transition-colors">
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder={
+                  !hasActiveModel
+                    ? onOpenAdmin
+                      ? 'Configure a model in Admin Panel first…'
+                      : 'AI সেবা প্রস্তুত হচ্ছে…'
+                    : mode === 'chat'
+                    ? 'Ask me something…'
+                    : 'Command for WhatsApp / FB / Messenger / TikTok…'
+                }
+                className="flex-1 min-h-[42px] max-h-36 resize-none bg-transparent py-2.5 text-[15px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+              />
+            </div>
+
             {isGenerating ? (
               <button
                 type="button"
                 onClick={onStopGenerating}
-                className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-900 flex items-center justify-center hover:opacity-90 transition-opacity shrink-0"
+                className="min-h-[48px] min-w-[48px] rounded-full bg-slate-900 dark:bg-white text-white dark:text-[#0A0B10] flex items-center justify-center hover:opacity-90 transition-opacity shrink-0 shadow-lg"
                 aria-label="Stop generating"
               >
                 <Square className="w-4 h-4 fill-current" />
@@ -347,11 +566,11 @@ export function ChatView({
             ) : (
               <button
                 type="submit"
-                disabled={configured && !draft.trim()}
-                className="min-h-[44px] min-w-[44px] rounded-xl bg-blue-600 text-white flex items-center justify-center hover:bg-blue-700 disabled:opacity-40 disabled:pointer-events-none transition-colors shrink-0"
+                disabled={hasActiveModel && !draft.trim()}
+                className="min-h-[48px] min-w-[48px] rounded-full bg-[#C8F32B] text-[#0A0B10] flex items-center justify-center hover:brightness-95 disabled:opacity-40 disabled:pointer-events-none transition-all shrink-0 shadow-[0_6px_20px_rgba(200,243,43,0.32)]"
                 aria-label="Send message"
               >
-                <ArrowUp className="w-5 h-5" />
+                <Send className="w-4 h-4" />
               </button>
             )}
           </div>

@@ -1,8 +1,15 @@
-import { ApiSettings, ChatThread, EMPTY_API_SETTINGS, SavedProfile, ThemeMode } from '../types/chat';
+import {
+  ChatThread,
+  ClientSettings,
+  DEFAULT_CLIENT_SETTINGS,
+  ThemeMode,
+} from '../types/chat';
+import { resetDailyUsageStorage } from './usageLimits';
 
 const KEYS = {
-  SETTINGS: 'relaychat_api_settings_v1',
-  PROFILES: 'relaychat_saved_profiles_v1',
+  CLIENT_SETTINGS: 'relaychat_client_settings_v2',
+  LEGACY_API_SETTINGS: 'relaychat_api_settings_v1',
+  LEGACY_PROFILES: 'relaychat_saved_profiles_v1',
   THREADS: 'relaychat_chat_threads_v1',
   ACTIVE_THREAD: 'relaychat_active_thread_v1',
   THEME: 'relaychat_theme_v1',
@@ -26,30 +33,27 @@ function safeWrite<T>(key: string, value: T): void {
   }
 }
 
-export function loadSettings(): ApiSettings {
-  const stored = safeRead<Partial<ApiSettings>>(KEYS.SETTINGS, {});
+export function loadClientSettings(): ClientSettings {
+  // Scrub any legacy plain-text API key storage if present
+  try {
+    localStorage.removeItem(KEYS.LEGACY_API_SETTINGS);
+    localStorage.removeItem(KEYS.LEGACY_PROFILES);
+  } catch {
+    // Ignore storage errors
+  }
+
+  const stored = safeRead<Partial<ClientSettings>>(KEYS.CLIENT_SETTINGS, {});
   return {
-    ...EMPTY_API_SETTINGS,
-    ...stored,
-    temperature:
-      typeof stored.temperature === 'number' && !Number.isNaN(stored.temperature)
-        ? stored.temperature
-        : EMPTY_API_SETTINGS.temperature,
-    stream: typeof stored.stream === 'boolean' ? stored.stream : EMPTY_API_SETTINGS.stream,
+    backendUrl: typeof stored.backendUrl === 'string' ? stored.backendUrl : '',
+    maxTokens: typeof stored.maxTokens === 'string' ? stored.maxTokens : '',
   };
 }
 
-export function saveSettings(settings: ApiSettings): void {
-  safeWrite(KEYS.SETTINGS, settings);
-}
-
-export function loadProfiles(): SavedProfile[] {
-  const list = safeRead<SavedProfile[]>(KEYS.PROFILES, []);
-  return Array.isArray(list) ? list : [];
-}
-
-export function saveProfiles(profiles: SavedProfile[]): void {
-  safeWrite(KEYS.PROFILES, profiles);
+export function saveClientSettings(settings: ClientSettings): void {
+  safeWrite(KEYS.CLIENT_SETTINGS, {
+    backendUrl: settings.backendUrl.trim(),
+    maxTokens: settings.maxTokens.trim(),
+  });
 }
 
 export function loadThreads(): ChatThread[] {
@@ -85,12 +89,9 @@ export function loadTheme(): ThemeMode {
   try {
     const raw = localStorage.getItem(KEYS.THEME);
     if (raw === 'dark' || raw === 'light') return raw;
-    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
-      return 'dark';
-    }
-    return 'light';
+    return 'dark';
   } catch {
-    return 'light';
+    return 'dark';
   }
 }
 
@@ -102,10 +103,12 @@ export function saveTheme(theme: ThemeMode): void {
   }
 }
 
-export function clearAllStoredData(): void {
+export function clearAllStoredData(): ClientSettings {
   try {
     Object.values(KEYS).forEach((key) => localStorage.removeItem(key));
+    resetDailyUsageStorage();
   } catch {
     // Ignore storage errors
   }
+  return { ...DEFAULT_CLIENT_SETTINGS };
 }

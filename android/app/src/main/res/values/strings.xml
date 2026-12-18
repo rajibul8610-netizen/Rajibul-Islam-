@@ -1,7 +1,9 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">RelayChat</string>
-    <string name="title_activity_main">RelayChat</string>
+    <string name="app_name">BINISTA AI</string>
+    <string name="title_activity_main">BINISTA AI</string>
     <string name="package_name">com.relaychat.customapi</string>
     <string name="custom_url_scheme">com.relaychat.customapi</string>
+    <string name="server_client_id">645965349191-iqfiaf08lc8at60bpsqna4fnbnkee0bo.apps.googleusercontent.com</string>
+    <string name="accessibility_service_description">BINISTA AI Safe Agent automates approved steps strictly inside Facebook, Messenger, TikTok, and WhatsApp with user confirmation.</string>
 </resources>

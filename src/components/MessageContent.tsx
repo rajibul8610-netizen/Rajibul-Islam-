@@ -52,8 +52,8 @@ function renderInlineFormatting(line: string, isUser: boolean): React.ReactNode[
           key={idx}
           className={`font-mono text-[0.875em] px-1.5 py-0.5 rounded ${
             isUser
-              ? 'bg-white/15 text-white'
-              : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-900 dark:text-zinc-100'
+              ? 'bg-white/15 text-white dark:bg-slate-200 dark:text-[#0A0B10]'
+              : 'bg-slate-200/80 dark:bg-white/[0.08] text-slate-900 dark:text-slate-100'
           }`}
         >
           {token.slice(1, -1)}

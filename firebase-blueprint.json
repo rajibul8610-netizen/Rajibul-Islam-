@@ -1,0 +1,136 @@
+{
+  "entities": {
+    "UserQuotaAccount": {
+      "title": "UserQuotaAccount",
+      "description": "Authenticated user profile linked by Firebase UID and verified Gmail, tracking daily free mode limits and credit balance.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google email address of the user.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Google account display name.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Google account profile avatar URL.",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Local calendar date key (YYYY-MM-DD) for daily free limit tracking.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "chatUsed": {
+          "type": "integer",
+          "description": "Number of Chat Mode requests used on dateKey."
+        },
+        "agentUsed": {
+          "type": "integer",
+          "description": "Number of Agent Mode requests used on dateKey."
+        },
+        "credits": {
+          "type": "integer",
+          "description": "Remaining paid top-up credits linked to the user account."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user record was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "photoURL",
+        "dateKey",
+        "chatUsed",
+        "agentUsed",
+        "credits",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TopUpTransaction": {
+      "title": "TopUpTransaction",
+      "description": "Immutable record of a redeemed bKash TrxID top-up linked to a specific user UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trxId": {
+          "type": "string",
+          "description": "Uppercase alphanumeric bKash Transaction ID matching document ID.",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "packageId": {
+          "type": "string",
+          "description": "Selected top-up package identifier.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "amountBdt": {
+          "type": "integer",
+          "description": "Package price in BDT."
+        },
+        "creditsAdded": {
+          "type": "integer",
+          "description": "Credits granted by this transaction."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of top-up redemption."
+        }
+      },
+      "required": [
+        "uid",
+        "trxId",
+        "packageId",
+        "amountBdt",
+        "creditsAdded",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserQuotaAccount" },
+      "description": "Private user account storing verified Gmail profile, daily free usage counts, and credit balance."
+    },
+    "/users/{userId}/topups/{trxId}": {
+      "schema": { "$ref": "#/entities/TopUpTransaction" },
+      "description": "Subcollection of redeemed bKash transaction IDs owned by the user to prevent duplicate redemption."
+    }
+  }
+}
