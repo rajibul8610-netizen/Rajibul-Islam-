@@ -5,15 +5,23 @@ import dotenv from 'dotenv';
 import express from 'express';
 import {
   invokeProviderCompletion,
+  sanitizeBrandText,
   validateAndResolveProviderUrl,
 } from './server/providers.ts';
 import {
+  CANONICAL_CREDIT_PACKAGES,
   readAdminStore,
+  readPaymentLedger,
+  sanitizePublicDisplayLabel,
   toAdminProviders,
   toPublicProviders,
   writeAdminStore,
+  writePaymentLedger,
+  type PaymentAccountsConfig,
+  type PaymentMethod,
   type ProviderAdapterType,
   type ServerAdminStore,
+  type ServerPaymentRecord,
   type ServerProviderConfig,
 } from './server/store.ts';
 
@@ -62,12 +70,13 @@ async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<stri
   return certs;
 }
 
-interface VerifiedFirebaseAdmin {
+interface VerifiedFirebaseUser {
   uid: string;
   email: string;
+  name: string;
 }
 
-async function verifyFirebaseAdminIdToken(idToken: string): Promise<VerifiedFirebaseAdmin | null> {
+async function verifyFirebaseUserIdToken(idToken: string): Promise<VerifiedFirebaseUser | null> {
   const parts = idToken.split('.');
   if (parts.length !== 3) return null;
 
@@ -83,6 +92,7 @@ async function verifyFirebaseAdminIdToken(idToken: string): Promise<VerifiedFire
     iat?: number;
     email?: string;
     email_verified?: boolean;
+    name?: string;
   };
 
   try {
@@ -96,6 +106,7 @@ async function verifyFirebaseAdminIdToken(idToken: string): Promise<VerifiedFire
 
   const nowSec = Math.floor(Date.now() / 1000);
   const expectedIssuer = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+  const cleanEmail = String(payload.email || '').trim().toLowerCase();
   if (
     payload.aud !== FIREBASE_PROJECT_ID ||
     payload.iss !== expectedIssuer ||
@@ -106,7 +117,7 @@ async function verifyFirebaseAdminIdToken(idToken: string): Promise<VerifiedFire
     typeof payload.iat !== 'number' ||
     payload.iat > nowSec + 300 ||
     payload.email_verified !== true ||
-    String(payload.email || '').trim().toLowerCase() !== ADMIN_EMAIL
+    !cleanEmail
   ) {
     return null;
   }
@@ -129,7 +140,8 @@ async function verifyFirebaseAdminIdToken(idToken: string): Promise<VerifiedFire
 
   return {
     uid: payload.sub,
-    email: ADMIN_EMAIL,
+    email: cleanEmail,
+    name: typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : cleanEmail,
   };
 }
 
@@ -139,8 +151,35 @@ function extractBearerToken(req: express.Request): string {
   return auth.slice(7).trim();
 }
 
+interface AuthenticatedRequest extends express.Request {
+  authUser?: VerifiedFirebaseUser;
+}
+
+async function requireVerifiedUser(
+  req: AuthenticatedRequest,
+  res: express.Response,
+  next: express.NextFunction
+): Promise<void> {
+  const token = extractBearerToken(req);
+  if (!token) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  try {
+    const verified = await verifyFirebaseUserIdToken(token);
+    if (!verified) {
+      res.status(401).json({ error: 'Invalid or expired authentication token.' });
+      return;
+    }
+    req.authUser = verified;
+    next();
+  } catch {
+    res.status(401).json({ error: 'Authentication failed.' });
+  }
+}
+
 async function requireAdmin(
-  req: express.Request,
+  req: AuthenticatedRequest,
   res: express.Response,
   next: express.NextFunction
 ): Promise<void> {
@@ -151,11 +190,12 @@ async function requireAdmin(
   }
 
   try {
-    const admin = await verifyFirebaseAdminIdToken(token);
-    if (!admin) {
+    const verified = await verifyFirebaseUserIdToken(token);
+    if (!verified || verified.email !== ADMIN_EMAIL) {
       res.status(403).json({ error: 'Access denied.' });
       return;
     }
+    req.authUser = verified;
     next();
   } catch {
     res.status(403).json({ error: 'Access denied.' });
@@ -186,6 +226,18 @@ function applyNativeCapacitorCors(
   return false;
 }
 
+function normalizeTrxId(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+}
+
+function isValidTrxIdFormat(trxId: string): boolean {
+  return /^[A-Z0-9_-]{6,32}$/.test(trxId);
+}
+
+function isValidPaymentMethod(val: unknown): val is PaymentMethod {
+  return val === 'bkash' || val === 'nagad' || val === 'rocket';
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', true);
@@ -198,6 +250,11 @@ async function startServer() {
 
   app.use('/api/chat', (req, res, next) => {
     if (applyNativeCapacitorCors(req, res, false)) return;
+    next();
+  });
+
+  app.use('/api/payments', (req, res, next) => {
+    if (applyNativeCapacitorCors(req, res, true)) return;
     next();
   });
 
@@ -216,6 +273,7 @@ async function startServer() {
       defaultAgentProviderId: store.defaultAgentProviderId,
       chatFreeLimit: store.chatFreeLimit,
       agentFreeLimit: store.agentFreeLimit,
+      paymentAccounts: store.paymentAccounts,
     });
   });
 
@@ -226,6 +284,8 @@ async function startServer() {
       mode?: 'chat' | 'agent';
       messages?: Array<{ role?: string; content?: string }>;
       maxTokens?: number;
+      customInstructions?: string;
+      memoryContext?: string;
     };
 
     const mode = body.mode === 'agent' ? 'agent' : 'chat';
@@ -271,20 +331,97 @@ async function startServer() {
         provider,
         mode,
         messages,
-        maxTokens: typeof body.maxTokens === 'number' ? body.maxTokens : undefined,
+        maxTokens:
+          typeof body.maxTokens === 'number' && body.maxTokens > 0
+            ? body.maxTokens
+            : store.defaultMaxTokens ?? undefined,
+        customInstructions:
+          typeof body.customInstructions === 'string' ? body.customInstructions : undefined,
+        memoryContext:
+          typeof body.memoryContext === 'string' ? body.memoryContext : undefined,
         stream: false,
       });
 
+      const safeLabel = sanitizePublicDisplayLabel(provider.displayName);
       res.json({
         content: result.text,
-        model: result.model,
+        model: safeLabel,
         providerId: provider.id,
-        displayName: provider.displayName,
+        displayName: safeLabel,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Provider request failed.';
-      res.status(502).json({ error: message });
+      const rawMessage = err instanceof Error ? err.message : 'Provider request failed.';
+      res.status(502).json({ error: sanitizeBrandText(rawMessage) });
     }
+  });
+
+  // Submit TrxID for Pending Verification (NEVER auto-credits wallet balance)
+  app.post('/api/payments/submit', requireVerifiedUser, (req: AuthenticatedRequest, res) => {
+    const user = req.authUser!;
+    const body = req.body as {
+      method?: unknown;
+      packageId?: unknown;
+      trxId?: unknown;
+    };
+
+    if (!isValidPaymentMethod(body.method)) {
+      res.status(400).json({ error: 'সঠিক পেমেন্ট মেথড (bKash, Nagad বা Rocket) নির্বাচন করুন।' });
+      return;
+    }
+
+    const pkg = CANONICAL_CREDIT_PACKAGES.find((p) => p.id === body.packageId);
+    if (!pkg) {
+      res.status(400).json({ error: 'অবৈধ ক্রেডিট প্যাকেজ নির্বাচন করা হয়েছে।' });
+      return;
+    }
+
+    const cleanTrx = normalizeTrxId(body.trxId);
+    if (!isValidTrxIdFormat(cleanTrx)) {
+      res.status(400).json({
+        error: 'সঠিক Transaction ID (কমপক্ষে ৬ অক্ষর, শুধু ইংরেজি অক্ষর ও সংখ্যা) লিখুন।',
+      });
+      return;
+    }
+
+    const ledger = readPaymentLedger();
+    const duplicate = ledger.find((entry) => entry.trxId === cleanTrx);
+    if (duplicate) {
+      res.status(409).json({
+        error: 'এই Transaction ID (TrxID) ইতিমধ্যেই জমা দেওয়া হয়েছে। ডুপ্লিকেট TrxID গ্রহণযোগ্য নয়।',
+      });
+      return;
+    }
+
+    const now = Date.now();
+    const record: ServerPaymentRecord = {
+      id: cleanTrx,
+      trxId: cleanTrx,
+      uid: user.uid,
+      userEmail: user.email,
+      userName: user.name,
+      method: body.method,
+      packageId: pkg.id,
+      packageLabel: pkg.label,
+      amountBdt: pkg.amountBdt,
+      creditsAdded: pkg.credits,
+      status: 'pending',
+      adminNote: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    writePaymentLedger([record, ...ledger]);
+    res.status(201).json({ record });
+  });
+
+  app.get('/api/payments/mine', requireVerifiedUser, (req: AuthenticatedRequest, res) => {
+    const user = req.authUser!;
+    const ledger = readPaymentLedger();
+    const mine = ledger
+      .filter((r) => r.uid === user.uid)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 30);
+    res.json({ payments: mine });
   });
 
   // Strict Google Identity verification for Admin endpoints (only rajibul8610@gmail.com)
@@ -301,10 +438,12 @@ async function startServer() {
       defaultAgentProviderId: store.defaultAgentProviderId,
       chatFreeLimit: store.chatFreeLimit,
       agentFreeLimit: store.agentFreeLimit,
+      defaultMaxTokens: store.defaultMaxTokens,
+      paymentAccounts: store.paymentAccounts,
     });
   });
 
-  // Admin save/update providers & limits
+  // Admin save/update providers, limits, & payment merchant numbers
   app.put('/api/admin/config', requireAdmin, (req, res) => {
     const body = req.body as {
       providers?: Array<{
@@ -322,6 +461,8 @@ async function startServer() {
       defaultAgentProviderId?: string | null;
       chatFreeLimit?: number;
       agentFreeLimit?: number;
+      defaultMaxTokens?: number | null;
+      paymentAccounts?: Partial<PaymentAccountsConfig>;
     };
 
     const existingStore = readAdminStore();
@@ -392,6 +533,33 @@ async function startServer() {
         ? Math.floor(body.agentFreeLimit)
         : existingStore.agentFreeLimit;
 
+    const defaultMaxTokens =
+      body.defaultMaxTokens === null
+        ? null
+        : typeof body.defaultMaxTokens === 'number' &&
+          Number.isFinite(body.defaultMaxTokens) &&
+          body.defaultMaxTokens > 0
+        ? Math.floor(body.defaultMaxTokens)
+        : existingStore.defaultMaxTokens;
+
+    const paymentAccounts: PaymentAccountsConfig = {
+      bkashNumber:
+        typeof body.paymentAccounts?.bkashNumber === 'string' &&
+        body.paymentAccounts.bkashNumber.trim()
+          ? body.paymentAccounts.bkashNumber.trim().slice(0, 32)
+          : existingStore.paymentAccounts.bkashNumber,
+      nagadNumber:
+        typeof body.paymentAccounts?.nagadNumber === 'string' &&
+        body.paymentAccounts.nagadNumber.trim()
+          ? body.paymentAccounts.nagadNumber.trim().slice(0, 32)
+          : existingStore.paymentAccounts.nagadNumber,
+      rocketNumber:
+        typeof body.paymentAccounts?.rocketNumber === 'string' &&
+        body.paymentAccounts.rocketNumber.trim()
+          ? body.paymentAccounts.rocketNumber.trim().slice(0, 32)
+          : existingStore.paymentAccounts.rocketNumber,
+    };
+
     const nextStore: ServerAdminStore = {
       ...existingStore,
       providers: nextProviders,
@@ -407,6 +575,8 @@ async function startServer() {
           : nextProviders.find((p) => p.enabled && p.supportsAgent)?.id ?? null,
       chatFreeLimit,
       agentFreeLimit,
+      defaultMaxTokens,
+      paymentAccounts,
     };
 
     writeAdminStore(nextStore);
@@ -416,7 +586,74 @@ async function startServer() {
       defaultAgentProviderId: nextStore.defaultAgentProviderId,
       chatFreeLimit: nextStore.chatFreeLimit,
       agentFreeLimit: nextStore.agentFreeLimit,
+      defaultMaxTokens: nextStore.defaultMaxTokens,
+      paymentAccounts: nextStore.paymentAccounts,
     });
+  });
+
+  // Admin: list pending & processed TrxID requests
+  app.get('/api/admin/payments', requireAdmin, (_req, res) => {
+    const ledger = readPaymentLedger().sort((a, b) => b.createdAt - a.createdAt);
+    res.json({ payments: ledger });
+  });
+
+  app.post('/api/admin/payments/:trxId/approve', requireAdmin, (req, res) => {
+    const cleanTrx = normalizeTrxId(req.params.trxId);
+    const body = req.body as { adminNote?: string };
+    const ledger = readPaymentLedger();
+    const index = ledger.findIndex((r) => r.trxId === cleanTrx);
+
+    if (index === -1) {
+      res.status(404).json({ error: 'Payment request not found.' });
+      return;
+    }
+
+    const current = ledger[index];
+    if (current.status !== 'pending') {
+      res.status(409).json({ error: `Payment already marked as ${current.status}.` });
+      return;
+    }
+
+    const updated: ServerPaymentRecord = {
+      ...current,
+      status: 'approved',
+      adminNote: typeof body.adminNote === 'string' ? body.adminNote.trim().slice(0, 240) : '',
+      updatedAt: Date.now(),
+    };
+    ledger[index] = updated;
+    writePaymentLedger(ledger);
+    res.json({ record: updated });
+  });
+
+  app.post('/api/admin/payments/:trxId/reject', requireAdmin, (req, res) => {
+    const cleanTrx = normalizeTrxId(req.params.trxId);
+    const body = req.body as { adminNote?: string };
+    const ledger = readPaymentLedger();
+    const index = ledger.findIndex((r) => r.trxId === cleanTrx);
+
+    if (index === -1) {
+      res.status(404).json({ error: 'Payment request not found.' });
+      return;
+    }
+
+    const current = ledger[index];
+    if (current.status !== 'pending') {
+      res.status(409).json({ error: `Payment already marked as ${current.status}.` });
+      return;
+    }
+
+    const updated: ServerPaymentRecord = {
+      ...current,
+      status: 'rejected',
+      adminNote:
+        typeof body.adminNote === 'string' && body.adminNote.trim()
+          ? body.adminNote.trim().slice(0, 240)
+          : 'Transaction ID verified as invalid or unmatched.',
+      updatedAt: Date.now(),
+    };
+    ledger[index] = updated;
+    writePaymentLedger(ledger);
+    res.json({ record: updated });
   });
 
   // Admin test provider from server

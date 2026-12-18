@@ -4,31 +4,48 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  Clock,
+  CreditCard,
   Eye,
   EyeOff,
   Lock,
   Plus,
   Save,
+  Server,
   Shield,
   ShieldCheck,
   Trash2,
+  XCircle,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 import { isAdminAccount } from '../services/adminAccess';
 import {
+  approveServerPayment,
   fetchAdminConfig,
+  rejectServerPayment,
   saveAdminConfig,
   testAdminProvider,
 } from '../services/chatApi';
 import {
+  approvePaymentRequestInFirestore,
+  rejectPaymentRequestInFirestore,
+  subscribeAdminPaymentRequests,
+} from '../services/userQuotaStore';
+import {
+  AdminPaymentRequest,
   AdminProviderInput,
   AdminProviderView,
+  ClientSettings,
+  DEFAULT_PAYMENT_ACCOUNTS,
+  PaymentAccountsConfig,
   ProviderAdapterType,
 } from '../types/chat';
 
 interface AdminPanelViewProps {
   user: FirebaseUser;
   backendUrl: string;
+  clientSettings: ClientSettings;
+  onSaveClientSettings: (next: ClientSettings) => void;
   onPublicConfigRefresh: () => void;
   onBackToChat: () => void;
 }
@@ -46,35 +63,35 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     label: 'Groq',
     adapterType: 'openai-compatible',
     baseUrl: 'https://api.groq.com/openai',
-    displayNameHint: 'Llama 3.3 70B',
+    displayNameHint: 'BINISTA AI Fast',
     modelHint: 'llama-3.3-70b-versatile',
   },
   {
     label: 'OpenAI',
     adapterType: 'openai-compatible',
     baseUrl: 'https://api.openai.com',
-    displayNameHint: 'GPT-4o',
+    displayNameHint: 'BINISTA AI Pro',
     modelHint: 'gpt-4o',
   },
   {
     label: 'OpenRouter',
     adapterType: 'openai-compatible',
     baseUrl: 'https://openrouter.ai/api',
-    displayNameHint: 'OpenRouter Model',
+    displayNameHint: 'BINISTA AI Smart',
     modelHint: 'meta-llama/llama-3.3-70b-instruct',
   },
   {
     label: 'Anthropic',
     adapterType: 'anthropic-messages',
     baseUrl: 'https://api.anthropic.com',
-    displayNameHint: 'Claude Sonnet',
+    displayNameHint: 'BINISTA AI Studio',
     modelHint: 'claude-sonnet-4-20250514',
   },
   {
     label: 'Gemini',
     adapterType: 'gemini-generate',
     baseUrl: 'https://generativelanguage.googleapis.com',
-    displayNameHint: 'Gemini 2.5 Flash',
+    displayNameHint: 'BINISTA AI Core',
     modelHint: 'gemini-2.5-flash',
   },
 ];
@@ -93,6 +110,8 @@ const EMPTY_DRAFT: AdminProviderInput = {
 export function AdminPanelView({
   user,
   backendUrl,
+  clientSettings,
+  onSaveClientSettings,
   onPublicConfigRefresh,
   onBackToChat,
 }: AdminPanelViewProps) {
@@ -104,6 +123,15 @@ export function AdminPanelView({
   const [defaultAgentProviderId, setDefaultAgentProviderId] = useState<string | null>(null);
   const [chatFreeLimit, setChatFreeLimit] = useState(20);
   const [agentFreeLimit, setAgentFreeLimit] = useState(5);
+  const [defaultMaxTokens, setDefaultMaxTokens] = useState<string>('');
+  const [adminBackendUrl, setAdminBackendUrl] = useState(clientSettings.backendUrl);
+  const [paymentAccounts, setPaymentAccounts] = useState<PaymentAccountsConfig>(
+    DEFAULT_PAYMENT_ACCOUNTS
+  );
+
+  const [paymentQueue, setPaymentQueue] = useState<AdminPaymentRequest[]>([]);
+  const [paymentFilter, setPaymentFilter] = useState<'pending' | 'all'>('pending');
+  const [processingTrxId, setProcessingTrxId] = useState<string | null>(null);
 
   const [draft, setDraft] = useState<AdminProviderInput>(EMPTY_DRAFT);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -121,6 +149,10 @@ export function AdminPanelView({
     detail: string;
   } | null>(null);
 
+  useEffect(() => {
+    setAdminBackendUrl(clientSettings.backendUrl);
+  }, [clientSettings.backendUrl]);
+
   const loadConfig = useCallback(async () => {
     const idToken = await user.getIdToken();
     const cfg = await fetchAdminConfig(backendUrl, idToken);
@@ -129,6 +161,14 @@ export function AdminPanelView({
     setDefaultAgentProviderId(cfg.defaultAgentProviderId);
     setChatFreeLimit(cfg.chatFreeLimit);
     setAgentFreeLimit(cfg.agentFreeLimit);
+    setDefaultMaxTokens(
+      typeof cfg.defaultMaxTokens === 'number' && cfg.defaultMaxTokens > 0
+        ? String(cfg.defaultMaxTokens)
+        : ''
+    );
+    if (cfg.paymentAccounts) {
+      setPaymentAccounts(cfg.paymentAccounts);
+    }
   }, [backendUrl, user]);
 
   useEffect(() => {
@@ -158,17 +198,42 @@ export function AdminPanelView({
     };
   }, [loadConfig, user]);
 
+  useEffect(() => {
+    if (!isAdminAccount(user)) return;
+    return subscribeAdminPaymentRequests(
+      (items) => setPaymentQueue(items),
+      () => {
+        // Keep queue quiet on transient listener error
+      }
+    );
+  }, [user]);
+
   const persistAll = async (
     nextProviders: AdminProviderInput[],
     nextChatId = defaultChatProviderId,
     nextAgentId = defaultAgentProviderId,
     nextChatLimit = chatFreeLimit,
-    nextAgentLimit = agentFreeLimit
+    nextAgentLimit = agentFreeLimit,
+    nextMaxTokensStr = defaultMaxTokens,
+    nextPaymentAccounts = paymentAccounts
   ) => {
     setSaving(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
+      const parsedTokens = nextMaxTokensStr.trim()
+        ? Number.parseInt(nextMaxTokensStr.trim(), 10)
+        : null;
+      const cleanMaxTokens =
+        parsedTokens !== null && Number.isFinite(parsedTokens) && parsedTokens > 0
+          ? parsedTokens
+          : null;
+
+      onSaveClientSettings({
+        backendUrl: adminBackendUrl.trim(),
+        maxTokens: cleanMaxTokens ? String(cleanMaxTokens) : '',
+      });
+
       const idToken = await user.getIdToken();
       const updated = await saveAdminConfig(backendUrl, idToken, {
         providers: nextProviders,
@@ -176,12 +241,22 @@ export function AdminPanelView({
         defaultAgentProviderId: nextAgentId,
         chatFreeLimit: nextChatLimit,
         agentFreeLimit: nextAgentLimit,
+        defaultMaxTokens: cleanMaxTokens,
+        paymentAccounts: nextPaymentAccounts,
       });
       setProviders(updated.providers);
       setDefaultChatProviderId(updated.defaultChatProviderId);
       setDefaultAgentProviderId(updated.defaultAgentProviderId);
       setChatFreeLimit(updated.chatFreeLimit);
       setAgentFreeLimit(updated.agentFreeLimit);
+      setDefaultMaxTokens(
+        typeof updated.defaultMaxTokens === 'number' && updated.defaultMaxTokens > 0
+          ? String(updated.defaultMaxTokens)
+          : ''
+      );
+      if (updated.paymentAccounts) {
+        setPaymentAccounts(updated.paymentAccounts);
+      }
       setStatusMessage('Admin কনফিগ নিরাপদে সার্ভারে সেভ হয়েছে।');
       onPublicConfigRefresh();
       setTimeout(() => setStatusMessage(null), 2600);
@@ -255,6 +330,45 @@ export function AdminPanelView({
     }
   };
 
+  const handleApprovePayment = async (reqItem: AdminPaymentRequest) => {
+    if (processingTrxId) return;
+    setProcessingTrxId(reqItem.trxId);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      await approvePaymentRequestInFirestore(reqItem);
+      const idToken = await user.getIdToken();
+      await approveServerPayment(backendUrl, idToken, reqItem.trxId);
+      setStatusMessage(
+        `${reqItem.trxId} অনুমোদিত হয়েছে (+${reqItem.creditsAdded} Cr -> ${reqItem.userEmail})।`
+      );
+      setTimeout(() => setStatusMessage(null), 3200);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'TrxID approve করতে সমস্যা হয়েছে।');
+    } finally {
+      setProcessingTrxId(null);
+    }
+  };
+
+  const handleRejectPayment = async (reqItem: AdminPaymentRequest) => {
+    if (processingTrxId) return;
+    setProcessingTrxId(reqItem.trxId);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const reason = 'Transaction ID unmatched or not received.';
+      await rejectPaymentRequestInFirestore(reqItem, reason);
+      const idToken = await user.getIdToken();
+      await rejectServerPayment(backendUrl, idToken, reqItem.trxId, reason);
+      setStatusMessage(`${reqItem.trxId} বাতিল (Rejected) করা হয়েছে।`);
+      setTimeout(() => setStatusMessage(null), 2800);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'TrxID reject করতে সমস্যা হয়েছে।');
+    } finally {
+      setProcessingTrxId(null);
+    }
+  };
+
   if (authLoading) {
     return (
       <div className="flex-1 flex items-center justify-center p-6 text-sm text-slate-500 dark:text-zinc-400">
@@ -295,6 +409,11 @@ export function AdminPanelView({
 
   const chatProviders = providers.filter((p) => p.enabled && p.supportsChat);
   const agentProviders = providers.filter((p) => p.enabled && p.supportsAgent);
+  const pendingCount = paymentQueue.filter((p) => p.status === 'pending').length;
+  const visiblePayments =
+    paymentFilter === 'pending'
+      ? paymentQueue.filter((p) => p.status === 'pending')
+      : paymentQueue;
 
   return (
     <div className="flex-1 overflow-y-auto bg-slate-50 dark:bg-[#0A0B10] px-4 py-6 sm:px-8">
@@ -310,7 +429,7 @@ export function AdminPanelView({
               Admin Panel
             </h1>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              API Key সার্ভারে সুরক্ষিত থাকে; সাধারণ ইউজার অ্যাপে কোনো Admin অপশন বা Key থাকে না।
+              API Key ও পেমেন্ট ভেরিফিকেশন সার্ভারে সুরক্ষিত থাকে; সাধারণ ইউজার অ্যাপে কোনো Admin কন্ট্রোল থাকে না।
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -337,8 +456,141 @@ export function AdminPanelView({
           </div>
         )}
 
-        {/* Daily Limits & Mode Defaults */}
+        {/* Pending TrxID Verification Queue */}
         <section className="rounded-3xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#161822] p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <CreditCard className="w-5 h-5 text-indigo-600 dark:text-[#C8F32B] shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                  TrxID Payment Verification Queue ({pendingCount} Pending)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  ইউজারের পাঠানো bKash / Nagad / Rocket TrxID যাচাই করে Approve বা Reject করুন।
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 p-1 rounded-full bg-slate-100 dark:bg-[#0A0B10] border border-slate-200 dark:border-white/[0.08]">
+              <button
+                type="button"
+                onClick={() => setPaymentFilter('pending')}
+                className={`min-h-[34px] px-3 rounded-full text-xs font-medium transition-colors whitespace-nowrap ${
+                  paymentFilter === 'pending'
+                    ? 'bg-white dark:bg-white text-slate-900 dark:text-[#0A0B10] shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Pending ({pendingCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaymentFilter('all')}
+                className={`min-h-[34px] px-3 rounded-full text-xs font-medium transition-colors whitespace-nowrap ${
+                  paymentFilter === 'all'
+                    ? 'bg-white dark:bg-white text-slate-900 dark:text-[#0A0B10] shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                All ({paymentQueue.length})
+              </button>
+            </div>
+          </div>
+
+          {visiblePayments.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 dark:border-white/[0.1] p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+              {paymentFilter === 'pending'
+                ? 'এই মুহূর্তে কোনো Pending TrxID ভেরিফিকেশন বাকি নেই।'
+                : 'এখনো কোনো পেমেন্ট অনুরোধ জমা হয়নি।'}
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-white/[0.07]">
+              {visiblePayments.map((item) => {
+                const methodLabel =
+                  item.method === 'nagad'
+                    ? 'Nagad'
+                    : item.method === 'rocket'
+                    ? 'Rocket'
+                    : 'bKash';
+                const busy = processingTrxId === item.trxId;
+
+                return (
+                  <div
+                    key={item.trxId}
+                    className="py-3.5 first:pt-1 last:pb-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-mono font-bold text-slate-900 dark:text-white">
+                          {item.trxId}
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          {methodLabel}
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="font-mono font-bold text-indigo-600 dark:text-[#C8F32B] tabular-nums">
+                          ৳{item.amountBdt} (+{item.creditsAdded} Cr)
+                        </span>
+                      </div>
+
+                      <div className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                        {item.userName} ({item.userEmail}) · {item.packageLabel}
+                      </div>
+
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        <span>{new Date(item.createdAt).toLocaleString()}</span>
+                        <span>·</span>
+                        {item.status === 'approved' ? (
+                          <span className="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-[#C8F32B]">
+                            <CheckCircle2 className="w-3 h-3" />
+                            Approved
+                          </span>
+                        ) : item.status === 'rejected' ? (
+                          <span className="inline-flex items-center gap-1 font-semibold text-red-600 dark:text-red-400">
+                            <XCircle className="w-3 h-3" />
+                            Rejected
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400">
+                            <Clock className="w-3 h-3" />
+                            Pending Verification
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {item.status === 'pending' && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleApprovePayment(item)}
+                          className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-full bg-emerald-600 hover:bg-emerald-700 dark:bg-[#C8F32B] text-white dark:text-[#0A0B10] text-xs font-bold disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{busy ? 'Processing…' : 'Approve'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleRejectPayment(item)}
+                          className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-full border border-red-200 dark:border-red-900/60 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Reject</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Daily Limits, Server Config & Payment Accounts */}
+        <section className="rounded-3xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#161822] p-5 sm:p-6 space-y-5">
           <h2 className="text-base font-semibold text-slate-900 dark:text-white">
             দৈনিক লিমিট ও ডিফল্ট মোড রাউটিং
           </h2>
@@ -407,6 +659,96 @@ export function AdminPanelView({
             </div>
           </div>
 
+          {/* Payment Account Numbers (bKash / Nagad / Rocket) */}
+          <div className="pt-4 border-t border-slate-100 dark:border-white/[0.07] space-y-4">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Checkout Payment Numbers (bKash / Nagad / Rocket)
+            </h3>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  bKash Number
+                </label>
+                <input
+                  type="text"
+                  value={paymentAccounts.bkashNumber}
+                  onChange={(e) =>
+                    setPaymentAccounts({ ...paymentAccounts, bkashNumber: e.target.value })
+                  }
+                  className="mt-1.5 w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-[#0A0B10] px-3.5 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#E2136E]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Nagad Number
+                </label>
+                <input
+                  type="text"
+                  value={paymentAccounts.nagadNumber}
+                  onChange={(e) =>
+                    setPaymentAccounts({ ...paymentAccounts, nagadNumber: e.target.value })
+                  }
+                  className="mt-1.5 w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-[#0A0B10] px-3.5 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#F6921E]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Rocket Number
+                </label>
+                <input
+                  type="text"
+                  value={paymentAccounts.rocketNumber}
+                  onChange={(e) =>
+                    setPaymentAccounts({ ...paymentAccounts, rocketNumber: e.target.value })
+                  }
+                  className="mt-1.5 w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-[#0A0B10] px-3.5 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#8C3494]"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Server Connection & Generation Preferences (Admin-only) */}
+          <div className="pt-4 border-t border-slate-100 dark:border-white/[0.07] space-y-4">
+            <div className="flex items-center gap-2">
+              <Server className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Server Connection &amp; Generation Preferences
+              </h3>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Backend Server URL (Android APK-এর জন্য; ওয়েবে খালি রাখুন)
+                </label>
+                <input
+                  type="url"
+                  value={adminBackendUrl}
+                  onChange={(e) => setAdminBackendUrl(e.target.value)}
+                  placeholder="https://your-hosted-binista-ai.run.app"
+                  className="mt-1.5 w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-[#0A0B10] px-3.5 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#C8F32B]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Global Max Tokens (ঐচ্ছিক)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={defaultMaxTokens}
+                  onChange={(e) => setDefaultMaxTokens(e.target.value)}
+                  placeholder="Provider default"
+                  className="mt-1.5 w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-[#0A0B10] px-3.5 text-sm font-mono tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-[#C8F32B]"
+                />
+              </div>
+            </div>
+          </div>
+
           <button
             type="button"
             disabled={saving}
@@ -414,7 +756,7 @@ export function AdminPanelView({
             className="inline-flex items-center gap-2 min-h-[44px] px-5 rounded-full bg-slate-900 dark:bg-[#C8F32B] text-white dark:text-[#0A0B10] disabled:opacity-50 text-sm font-semibold hover:opacity-95 whitespace-nowrap"
           >
             <Save className="w-4 h-4" />
-            <span>{saving ? 'Saving…' : 'Save Limits & Routing'}</span>
+            <span>{saving ? 'Saving…' : 'Save Server & Routing Config'}</span>
           </button>
         </section>
 
@@ -590,14 +932,14 @@ export function AdminPanelView({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Display Name (ইউজার দেখবে)
+                  Display Label (ইউজার যা দেখবে)
                 </label>
                 <input
                   type="text"
                   required
                   value={draft.displayName}
                   onChange={(e) => setDraft({ ...draft, displayName: e.target.value })}
-                  placeholder="যেমন: Llama 3.3 70B বা GPT-4o"
+                  placeholder="যেমন: BINISTA AI Pro বা BINISTA AI Fast"
                   className="mt-1.5 w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-[#0A0B10] px-3.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#C8F32B]"
                 />
               </div>

@@ -57,7 +57,7 @@ public class AgentBridgePlugin extends Plugin {
             JSObject res = new JSObject();
             res.put("success", false);
             res.put("executedSteps", 0);
-            res.put("message", "Accessibility Service is not enabled. Enable RelayChat Agent in Android Settings.");
+            res.put("message", "Accessibility Service is not enabled. Enable BINISTA AI in Android Settings.");
             call.resolve(res);
             return;
         }

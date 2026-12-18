@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Signed Release APK (BINISTA AI)
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
 
 jobs:
   build-apk:
-    name: Build Debug APK
+    name: Build Signed Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -52,23 +52,76 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
-          if ! grep -q "usesCleartextTraffic" android/app/src/main/AndroidManifest.xml; then
-            sed -i 's/<application/<application android:usesCleartextTraffic="true"/' android/app/src/main/AndroidManifest.xml
+
+      - name: Restore optional google-services.json
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > android/app/google-services.json
+            echo "Restored google-services.json from GitHub Secret."
           fi
 
-      - name: Build Debug APK
+      - name: Prepare Release Keystore & Print SHA-1 / SHA-256
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_PATH="$RUNNER_TEMP/binista-release.jks"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+            STORE_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            ALIAS="$ANDROID_KEY_ALIAS"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            PERSISTENT="true"
+          else
+            STORE_PASS=$(openssl rand -hex 16)
+            KEY_PASS="$STORE_PASS"
+            ALIAS="binista-release"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -alias "$ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$STORE_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=BINISTA AI, OU=Mobile, O=BINISTA AI, L=Dhaka, ST=Dhaka, C=BD" >/dev/null 2>&1
+            PERSISTENT="false"
+          fi
+
+          echo "RELEASE_STORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "RELEASE_STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+          echo "RELEASE_KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
+          echo "RELEASE_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+
+          FINGERPRINTS=$(keytool -list -v -keystore "$KEYSTORE_PATH" -alias "$ALIAS" -storepass "$STORE_PASS" 2>/dev/null)
+          SHA1=$(echo "$FINGERPRINTS" | grep -E "^\s*SHA1:" | sed 's/.*SHA1:\s*//')
+          SHA256=$(echo "$FINGERPRINTS" | grep -E "^\s*SHA256:" | sed 's/.*SHA256:\s*//')
+
+          {
+            echo "### BINISTA AI Signed Release APK"
+            echo "- **Package Name:** \`com.relaychat.customapi\`"
+            echo "- **SHA-1:** \`$SHA1\`"
+            echo "- **SHA-256:** \`$SHA256\`"
+            echo "- **Persistent Secret Keystore Used:** \`$PERSISTENT\`"
+            if [ "$PERSISTENT" = "false" ]; then
+              echo "> Tip: Add \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, and \`ANDROID_KEY_PASSWORD\` to GitHub Secrets so the SHA-1 stays permanent across updates."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build Signed Release APK
         run: |
           cd android
           if [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
             chmod +x gradlew
-            ./gradlew assembleDebug --no-daemon
+            ./gradlew assembleRelease --no-daemon
           else
-            gradle assembleDebug --no-daemon
+            gradle assembleRelease --no-daemon
           fi
 
-      - name: Upload APK artifact
+      - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RelayChat-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: BINISTA-AI-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

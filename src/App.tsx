@@ -18,7 +18,9 @@ import {
   openAndroidAccessibilitySettings,
 } from './services/agentBridge';
 import {
+  containsBlockedKeyword,
   parseAgentJsonResponse,
+  sanitizeBrandOutput,
   validateAgentPlanSecurity,
 } from './services/agentSecurity';
 import {
@@ -26,15 +28,22 @@ import {
   signOutGoogleAccount,
   subscribeToAuthState,
 } from './services/authService';
-import { fetchPublicConfig, sendProxyChat } from './services/chatApi';
+import {
+  fetchPublicConfig,
+  sendProxyChat,
+  submitServerPaymentRequest,
+} from './services/chatApi';
 import {
   clearAllStoredData,
+  extractMemoryCandidate,
   loadActiveThreadId,
   loadClientSettings,
+  loadCustomizeAiSettings,
   loadTheme,
   loadThreads,
   saveActiveThreadId,
   saveClientSettings,
+  saveCustomizeAiSettings,
   saveTheme,
   saveThreads,
 } from './services/storage';
@@ -46,16 +55,20 @@ import {
 import {
   consumeModeQuotaInFirestore,
   ensureUserAccountDoc,
-  redeemTopUpInFirestore,
+  submitTopUpRequestInFirestore,
   subscribeUserQuota,
 } from './services/userQuotaStore';
+import { agentVoiceController, isVoiceStopPhrase } from './services/voiceAgent';
 import {
   AgentActionPlan,
   AppMode,
   ChatMessage,
   ChatThread,
   ClientSettings,
+  CustomizeAiSettings,
   DailyUsageState,
+  DEFAULT_CUSTOMIZE_AI,
+  PaymentMethod,
   PublicAppConfig,
   SecurityValidationResult,
   ThemeMode,
@@ -102,6 +115,9 @@ const EMPTY_PUBLIC_CONFIG: PublicAppConfig = {
 
 export default function App() {
   const [clientSettings, setClientSettings] = useState<ClientSettings>(() => loadClientSettings());
+  const [customizeAi, setCustomizeAi] = useState<CustomizeAiSettings>(() =>
+    loadCustomizeAiSettings()
+  );
   const [publicConfig, setPublicConfig] = useState<PublicAppConfig>(EMPTY_PUBLIC_CONFIG);
   const [selectedChatProviderId, setSelectedChatProviderId] = useState<string | null>(null);
   const [selectedAgentProviderId, setSelectedAgentProviderId] = useState<string | null>(null);
@@ -131,6 +147,11 @@ export default function App() {
   const [isNativeAndroid, setIsNativeAndroid] = useState(false);
   const [accessibilityEnabled, setAccessibilityEnabled] = useState(false);
 
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceMuted, setVoiceMuted] = useState(false);
+  const [voicePartial, setVoicePartial] = useState('');
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+
   const [pendingConfirm, setPendingConfirm] = useState<{
     msgId: string;
     plan: AgentActionPlan;
@@ -140,10 +161,30 @@ export default function App() {
 
   const abortRef = useRef<AbortController | null>(null);
   const usageRef = useRef<DailyUsageState>(usage);
+  const modeRef = useRef<AppMode>(mode);
+  const isGeneratingRef = useRef<boolean>(isGenerating);
 
   useEffect(() => {
     usageRef.current = usage;
   }, [usage]);
+
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+
+  useEffect(() => {
+    isGeneratingRef.current = isGenerating;
+  }, [isGenerating]);
+
+  // Strict Mode-Lock: leaving Agent Mode or signing out immediately stops live voice listening
+  useEffect(() => {
+    if (mode !== 'agent' || !user) {
+      void agentVoiceController.stop('mode_switch');
+      setVoiceListening(false);
+      setVoiceMuted(false);
+      setVoicePartial('');
+    }
+  }, [mode, user]);
 
   useEffect(() => {
     return subscribeToAuthState((nextUser) => {
@@ -262,6 +303,11 @@ export default function App() {
     saveClientSettings(next);
   };
 
+  const handleSaveCustomizeAi = (next: CustomizeAiSettings) => {
+    setCustomizeAi(next);
+    saveCustomizeAiSettings(next);
+  };
+
   const handleFinishWelcome = () => {
     try {
       localStorage.setItem(ONBOARDED_KEY, '1');
@@ -312,9 +358,11 @@ export default function App() {
   const handleClearAllData = () => {
     abortRef.current?.abort();
     setIsGenerating(false);
+    void agentVoiceController.stop('clear_data');
     const resetSettings = clearAllStoredData();
     const fresh = createThread();
     setClientSettings(resetSettings);
+    setCustomizeAi({ ...DEFAULT_CUSTOMIZE_AI });
     setThreads([fresh]);
     setActiveThreadId(fresh.id);
   };
@@ -348,6 +396,7 @@ export default function App() {
   const handleSignOut = async () => {
     abortRef.current?.abort();
     setIsGenerating(false);
+    void agentVoiceController.stop('sign_out');
     setMobileMenuOpen(false);
     try {
       await signOutGoogleAccount();
@@ -409,12 +458,19 @@ export default function App() {
       const modeHistory = historyForRequest.filter(
         (m) => (m.mode || 'chat') === targetMode
       );
+      const memoryContext =
+        targetMode === 'chat' && customizeAi.memoryEnabled && customizeAi.memories.length > 0
+          ? customizeAi.memories.map((item) => `- ${item}`).join('\n')
+          : undefined;
+
       const response = await sendProxyChat({
         backendUrl: clientSettings.backendUrl,
         providerId,
         mode: targetMode,
         messages: modeHistory.length > 0 ? modeHistory : historyForRequest.slice(-1),
         maxTokens: clientSettings.maxTokens,
+        customInstructions: targetMode === 'chat' ? customizeAi.customInstructions : undefined,
+        memoryContext,
         signal: controller.signal,
       });
 
@@ -473,6 +529,7 @@ export default function App() {
           void executePlanAndLog(threadId, assistantMsgId, validation.sanitizedPlan, true);
         }
       } else {
+        const safeContent = sanitizeBrandOutput(response.content);
         setThreads((prev) =>
           prev.map((t) =>
             t.id === threadId
@@ -483,8 +540,8 @@ export default function App() {
                     m.id === assistantMsgId
                       ? {
                           ...m,
-                          content: response.content,
-                          model: response.model,
+                          content: safeContent,
+                          model: response.displayName,
                           providerName: response.displayName,
                         }
                       : m
@@ -509,7 +566,8 @@ export default function App() {
           )
         );
       } else {
-        const message = err instanceof Error ? err.message : 'Unexpected error calling API.';
+        const rawMessage = err instanceof Error ? err.message : 'Unexpected error calling API.';
+        const message = sanitizeBrandOutput(rawMessage) || 'Unexpected error calling API.';
         setThreads((prev) =>
           prev.map((t) =>
             t.id === threadId
@@ -535,11 +593,13 @@ export default function App() {
   };
 
   const handleSendMessage = async (text: string) => {
-    if (!activeThread || isGenerating) return;
+    if (!activeThread || isGeneratingRef.current) return;
 
-    const quota = canUseMode(usage, mode, limits);
+    const currentMode = modeRef.current;
+    const quota = canUseMode(usageRef.current, currentMode, limits);
     if (!quota.allowed) {
-      setLimitExhaustedMode(mode);
+      void agentVoiceController.stop('quota_exhausted');
+      setLimitExhaustedMode(currentMode);
       setTopUpOpen(true);
       return;
     }
@@ -548,24 +608,76 @@ export default function App() {
     const userMsg: ChatMessage = {
       id: `msg_u_${now}`,
       role: 'user',
-      mode,
+      mode: currentMode,
       content: text,
       createdAt: now,
     };
+
+    // Instant client-side security blocklist guard in Agent Mode before calling provider
+    if (currentMode === 'agent') {
+      const blockedHit = containsBlockedKeyword(text);
+      if (blockedHit) {
+        const blockedPlan: AgentActionPlan = {
+          status: 'blocked',
+          reason: `নিরাপত্তা ব্লকলিস্ট ("${blockedHit}") অনুযায়ী এই অনুরোধটি বাতিল করা হয়েছে।`,
+          steps: [],
+        };
+        const validation = validateAgentPlanSecurity(text, blockedPlan);
+        const blockedAssistant: ChatMessage = {
+          id: `msg_a_${now + 1}`,
+          role: 'assistant',
+          mode: 'agent',
+          content: JSON.stringify(blockedPlan),
+          createdAt: now + 1,
+          model: activeProvider?.displayName || 'BINISTA AI',
+          providerName: activeProvider?.displayName || 'BINISTA AI',
+          agentPlan: blockedPlan,
+          validation,
+        };
+        const nextTitle =
+          activeThread.messages.length === 0 ? deriveThreadTitle(text) : activeThread.title;
+
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === activeThread.id
+              ? {
+                  ...t,
+                  title: nextTitle,
+                  updatedAt: now,
+                  messages: [...activeThread.messages, userMsg, blockedAssistant],
+                }
+              : t
+          )
+        );
+        return;
+      }
+    }
+
     const assistantMsgId = `msg_a_${now + 1}`;
     const placeholderAssistant: ChatMessage = {
       id: assistantMsgId,
       role: 'assistant',
-      mode,
+      mode: currentMode,
       content: '',
       createdAt: now + 1,
-      model: activeProvider?.modelName,
+      model: activeProvider?.displayName,
       providerName: activeProvider?.displayName,
     };
 
     const nextHistory = [...activeThread.messages, userMsg];
     const nextTitle =
       activeThread.messages.length === 0 ? deriveThreadTitle(text) : activeThread.title;
+
+    if (currentMode === 'chat' && customizeAi.memoryEnabled) {
+      const candidate = extractMemoryCandidate(text);
+      if (candidate && !customizeAi.memories.includes(candidate)) {
+        const nextCustomize: CustomizeAiSettings = {
+          ...customizeAi,
+          memories: [candidate, ...customizeAi.memories].slice(0, 12),
+        };
+        handleSaveCustomizeAi(nextCustomize);
+      }
+    }
 
     setThreads((prev) =>
       prev.map((t) =>
@@ -582,12 +694,67 @@ export default function App() {
 
     await runCompletion(
       activeThread.id,
-      mode,
+      currentMode,
       text,
       nextHistory,
       assistantMsgId,
       activeProvider?.id ?? null
     );
+  };
+
+  const handleStartAgentVoice = async () => {
+    if (modeRef.current !== 'agent') return;
+
+    const quota = canUseMode(usageRef.current, 'agent', limits);
+    if (!quota.allowed) {
+      setLimitExhaustedMode('agent');
+      setTopUpOpen(true);
+      return;
+    }
+
+    setVoiceError(null);
+    setVoicePartial('');
+    try {
+      await agentVoiceController.start({
+        onStateChange: (state) => {
+          setVoiceListening(state.listening);
+          setVoiceMuted(state.muted);
+          setVoiceError(state.error ?? null);
+        },
+        onPartialTranscript: (partial) => {
+          setVoicePartial(partial);
+        },
+        onFinalTranscript: (spokenText) => {
+          setVoicePartial('');
+          if (modeRef.current !== 'agent') {
+            void agentVoiceController.stop('mode_switch');
+            return;
+          }
+          if (isVoiceStopPhrase(spokenText)) {
+            void agentVoiceController.stop('stop_phrase');
+            return;
+          }
+          void handleSendMessage(spokenText);
+        },
+        onStopped: () => {
+          setVoiceListening(false);
+          setVoiceMuted(false);
+          setVoicePartial('');
+        },
+      });
+    } catch (err) {
+      setVoiceListening(false);
+      setVoiceMuted(false);
+      setVoiceError(err instanceof Error ? err.message : 'ভয়েস চালু করা যায়নি।');
+    }
+  };
+
+  const handleStopAgentVoice = () => {
+    void agentVoiceController.stop('user');
+  };
+
+  const handleToggleAgentVoiceMute = () => {
+    void agentVoiceController.setMuted(!voiceMuted);
   };
 
   const handleRetryLast = async () => {
@@ -614,7 +781,7 @@ export default function App() {
       mode: targetMode,
       content: '',
       createdAt: Date.now(),
-      model: activeProvider?.modelName,
+      model: activeProvider?.displayName,
       providerName: activeProvider?.displayName,
     };
 
@@ -636,12 +803,37 @@ export default function App() {
     );
   };
 
-  const handleRedeemBkash = async (pkg: TopUpPackage, trxId: string) => {
+  const handleSubmitPaymentRequest = async (
+    pkg: TopUpPackage,
+    method: PaymentMethod,
+    trxId: string
+  ) => {
     if (!user) {
       throw new Error('টপ-আপ করতে আগে Google অ্যাকাউন্টে লগইন করুন।');
     }
-    const nextCredits = await redeemTopUpInFirestore(user, usageRef.current.credits, pkg, trxId);
-    setUsage((prev) => ({ ...prev, credits: nextCredits }));
+
+    const idToken = await user.getIdToken();
+    try {
+      await submitServerPaymentRequest(clientSettings.backendUrl, idToken, {
+        method,
+        packageId: pkg.id,
+        trxId,
+      });
+    } catch (serverErr) {
+      const msg = serverErr instanceof Error ? serverErr.message : '';
+      // If server explicitly rejected duplicate or validation, bubble it up immediately
+      if (
+        msg.includes('ডুপ্লিকেট') ||
+        msg.includes('ইতিমধ্যেই') ||
+        msg.includes('অবৈধ') ||
+        msg.includes('সঠিক')
+      ) {
+        throw serverErr;
+      }
+      // Otherwise continue writing pending verification record to Firestore ledger
+    }
+
+    await submitTopUpRequestInFirestore(user, pkg, method, trxId);
     setLimitExhaustedMode(null);
   };
 
@@ -698,7 +890,7 @@ export default function App() {
       )}
 
       <div className="flex-1 flex flex-col min-w-0 h-full">
-        {/* Compact Mobile Top App Bar (Settings / Admin only; Home & Chat have native Screen 2/3 headers) */}
+        {/* Compact Mobile Top App Bar (Settings / Admin only) */}
         {showMobileHeader && (
           <header className="lg:hidden shrink-0 pt-safe border-b border-slate-200 dark:border-white/[0.07] bg-white/95 dark:bg-[#0E1018]/95 backdrop-blur-md">
             <div className="h-[52px] px-2 flex items-center justify-between gap-2">
@@ -758,22 +950,29 @@ export default function App() {
           <AdminPanelView
             user={user}
             backendUrl={clientSettings.backendUrl}
+            clientSettings={clientSettings}
+            onSaveClientSettings={handleSaveClientSettings}
             onPublicConfigRefresh={() => void refreshPublicConfig()}
             onBackToChat={() => setActiveTab('chat')}
           />
         ) : currentTab === 'settings' ? (
           <SettingsView
             user={user}
-            clientSettings={clientSettings}
             threads={threads}
             theme={theme}
+            usage={usage}
+            limits={limits}
+            customizeAi={customizeAi}
             accessibilityEnabled={accessibilityEnabled}
             isNativeAndroid={isNativeAndroid}
-            onSaveClientSettings={handleSaveClientSettings}
+            onSaveCustomizeAi={handleSaveCustomizeAi}
             onThemeChange={setTheme}
             onClearAllData={handleClearAllData}
+            onOpenTopUp={() => {
+              setLimitExhaustedMode(null);
+              setTopUpOpen(true);
+            }}
             onOpenAccessibilitySettings={() => void openAndroidAccessibilitySettings()}
-            onOpenAdmin={openAdminHandler}
             onBackToChat={() => setActiveTab('chat')}
             onSignOut={() => void handleSignOut()}
           />
@@ -788,9 +987,13 @@ export default function App() {
             isGenerating={isGenerating}
             accessibilityEnabled={accessibilityEnabled}
             isNativeAndroid={isNativeAndroid}
+            voiceListening={voiceListening}
+            voiceMuted={voiceMuted}
+            voicePartial={voicePartial}
+            voiceError={voiceError}
             onModeChange={setMode}
             onSelectProvider={handleSelectProvider}
-            onSendMessage={handleSendMessage}
+            onSendMessage={(txt) => void handleSendMessage(txt)}
             onStopGenerating={() => abortRef.current?.abort()}
             onRetryLast={handleRetryLast}
             onClearChat={handleClearChat}
@@ -802,6 +1005,9 @@ export default function App() {
               setTopUpOpen(true);
             }}
             onOpenAccessibilitySettings={() => void openAndroidAccessibilitySettings()}
+            onStartVoice={() => void handleStartAgentVoice()}
+            onStopVoice={handleStopAgentVoice}
+            onToggleVoiceMute={handleToggleAgentVoiceMute}
             onRequestExecutePlan={handleRequestExecutePlan}
           />
         )}
@@ -823,8 +1029,9 @@ export default function App() {
         open={topUpOpen}
         usage={usage}
         limits={limits}
+        paymentAccounts={publicConfig.paymentAccounts}
         limitExhaustedMode={limitExhaustedMode}
-        onRedeem={handleRedeemBkash}
+        onSubmitPayment={handleSubmitPaymentRequest}
         onClose={() => {
           setTopUpOpen(false);
           setLimitExhaustedMode(null);

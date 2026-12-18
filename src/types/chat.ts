@@ -7,11 +7,24 @@ export type ProviderAdapterType =
   | 'anthropic-messages'
   | 'gemini-generate';
 
+export type PaymentMethod = 'bkash' | 'nagad' | 'rocket';
+export type PaymentVerificationStatus = 'pending' | 'approved' | 'rejected';
+
+export interface PaymentAccountsConfig {
+  bkashNumber: string;
+  nagadNumber: string;
+  rocketNumber: string;
+}
+
+export const DEFAULT_PAYMENT_ACCOUNTS: PaymentAccountsConfig = {
+  bkashNumber: '01700-000000',
+  nagadNumber: '01800-000000',
+  rocketNumber: '01700-000000-0',
+};
+
 export interface PublicProviderInfo {
   id: string;
   displayName: string;
-  adapterType: ProviderAdapterType;
-  modelName: string;
   supportsChat: boolean;
   supportsAgent: boolean;
   enabled: boolean;
@@ -23,6 +36,7 @@ export interface PublicAppConfig {
   defaultAgentProviderId: string | null;
   chatFreeLimit: number;
   agentFreeLimit: number;
+  paymentAccounts?: PaymentAccountsConfig;
 }
 
 export interface AdminProviderView {
@@ -57,6 +71,8 @@ export interface AdminConfigResponse {
   defaultAgentProviderId: string | null;
   chatFreeLimit: number;
   agentFreeLimit: number;
+  defaultMaxTokens?: number | null;
+  paymentAccounts?: PaymentAccountsConfig;
 }
 
 export interface ClientSettings {
@@ -67,6 +83,18 @@ export interface ClientSettings {
 export const DEFAULT_CLIENT_SETTINGS: ClientSettings = {
   backendUrl: '',
   maxTokens: '',
+};
+
+export interface CustomizeAiSettings {
+  customInstructions: string;
+  memoryEnabled: boolean;
+  memories: string[];
+}
+
+export const DEFAULT_CUSTOMIZE_AI: CustomizeAiSettings = {
+  customInstructions: '',
+  memoryEnabled: true,
+  memories: [],
 };
 
 export type AgentPlanStatus = 'ok' | 'blocked' | 'needs_confirmation';
@@ -91,18 +119,32 @@ export interface SecurityValidationResult {
   sanitizedPlan: AgentActionPlan;
 }
 
+export interface TopUpInvoiceRecord {
+  id: string;
+  trxId: string;
+  method: PaymentMethod;
+  packageId: string;
+  packageLabel: string;
+  amountBdt: number;
+  creditsAdded: number;
+  status: PaymentVerificationStatus;
+  adminNote: string;
+  createdAt: number;
+  updatedAt?: number;
+}
+
+export interface AdminPaymentRequest extends TopUpInvoiceRecord {
+  uid: string;
+  userEmail: string;
+  userName: string;
+}
+
 export interface DailyUsageState {
   date: string;
   chatUsed: number;
   agentUsed: number;
   credits: number;
-  bKashHistory: Array<{
-    id: string;
-    trxId: string;
-    amountBdt: number;
-    creditsAdded: number;
-    createdAt: number;
-  }>;
+  bKashHistory: TopUpInvoiceRecord[];
 }
 
 export interface ChatMessage {

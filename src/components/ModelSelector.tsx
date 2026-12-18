@@ -88,8 +88,12 @@ export function ModelSelector({
                   >
                     <div className="min-w-0">
                       <div className="text-xs font-semibold truncate">{provider.displayName}</div>
-                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                        {provider.modelName}
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {provider.supportsChat && provider.supportsAgent
+                          ? 'BINISTA AI · Chat & Agent'
+                          : provider.supportsAgent
+                          ? 'BINISTA AI · Agent'
+                          : 'BINISTA AI · Chat'}
                       </div>
                     </div>
                     {isSelected && (

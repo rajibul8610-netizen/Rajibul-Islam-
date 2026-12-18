@@ -1,10 +1,34 @@
-import { AlertCircle, Loader2, ShieldCheck } from 'lucide-react';
+import { AlertCircle, Check, Copy, Loader2, ShieldCheck } from 'lucide-react';
+import { useState } from 'react';
 import { BinistaLogo, TopographicBackdrop } from './RobotMascot';
 
 interface GoogleAuthScreenProps {
   loading: boolean;
   error: string | null;
   onContinueWithGoogle: () => void;
+}
+
+interface ParsedCode10Error {
+  pkg: string;
+  sha1: string;
+  sha256: string;
+}
+
+function parseCode10Error(error: string | null): ParsedCode10Error | null {
+  if (!error || !error.startsWith('CODE_10_CONFIG|')) return null;
+  const parts = error.split('|');
+  const map: Record<string, string> = {};
+  for (const part of parts.slice(1)) {
+    const eq = part.indexOf('=');
+    if (eq > 0) {
+      map[part.slice(0, eq)] = part.slice(eq + 1);
+    }
+  }
+  return {
+    pkg: map.pkg || 'com.relaychat.customapi',
+    sha1: map.sha1 || '',
+    sha256: map.sha256 || '',
+  };
 }
 
 function GoogleColorLogo() {
@@ -35,6 +59,20 @@ export function GoogleAuthScreen({
   error,
   onContinueWithGoogle,
 }: GoogleAuthScreenProps) {
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const code10 = parseCode10Error(error);
+
+  const handleCopy = async (field: string, value: string) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      setTimeout(() => setCopiedField(null), 1600);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
   return (
     <div className="relative flex-1 min-h-dvh flex flex-col items-center justify-between overflow-hidden bg-slate-50 dark:bg-[#0A0B10] px-6 py-10 sm:py-14 pb-safe">
       <TopographicBackdrop />
@@ -71,12 +109,66 @@ export function GoogleAuthScreen({
           চালিয়ে যেতে আপনার Google অ্যাকাউন্ট নির্বাচন করুন
         </p>
 
-        {error && (
+        {code10 ? (
+          <div className="rounded-2xl border border-amber-300/60 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/35 p-3.5 text-left space-y-2.5 text-xs text-amber-950 dark:text-amber-100">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <div className="leading-relaxed">
+                <div className="font-semibold">Firebase SHA-1 যোগ করা বাকি আছে (Code 10)</div>
+                <p className="mt-0.5 opacity-90">
+                  Firebase Console &rarr; Project Settings &rarr; Android App-এ নিচের Package ও SHA-1 যোগ করলেই Google Sign-In চালু হবে:
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 font-mono text-[11px]">
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-white/80 dark:bg-black/30 px-2.5 py-1.5">
+                <span className="truncate">Pkg: {code10.pkg}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy('pkg', code10.pkg)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-[#0A0B10] text-[10px] font-sans font-semibold shrink-0"
+                >
+                  {copiedField === 'pkg' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedField === 'pkg' ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+
+              {code10.sha1 && (
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-white/80 dark:bg-black/30 px-2.5 py-1.5">
+                  <span className="truncate">SHA-1: {code10.sha1}</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('sha1', code10.sha1)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900 dark:bg-[#C8F32B] text-white dark:text-[#0A0B10] text-[10px] font-sans font-semibold shrink-0"
+                  >
+                    {copiedField === 'sha1' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedField === 'sha1' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              )}
+
+              {code10.sha256 && (
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-white/80 dark:bg-black/30 px-2.5 py-1.5">
+                  <span className="truncate">SHA-256: {code10.sha256}</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('sha256', code10.sha256)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-[#0A0B10] text-[10px] font-sans font-semibold shrink-0"
+                  >
+                    {copiedField === 'sha256' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedField === 'sha256' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : error ? (
           <div className="rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-4 py-2.5 text-left flex items-start gap-2 text-xs text-red-700 dark:text-red-200">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span className="leading-relaxed break-words">{error}</span>
           </div>
-        )}
+        ) : null}
 
         <button
           type="button"

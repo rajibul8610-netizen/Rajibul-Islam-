@@ -4,35 +4,29 @@ import {
   SecurityValidationResult,
 } from '../types/chat';
 
-export const CHAT_MODE_SYSTEM_PROMPT = `তুমি একজন নির্ভরযোগ্য বাংলা এআই অ্যাসিস্ট্যান্ট।
-নিয়মাবলি:
-১. ব্যবহারকারীর প্রশ্নের উত্তর পরিষ্কার, সহজ ও নির্ভুল বাংলায় দাও (প্রয়োজনে প্রয়োজনীয় ইংরেজি পরিভাষা রাখতে পারো)।
-২. হ্যালুসিনেশন বা বানানো তথ্য একেবারেই দেবে না। কোনো তথ্য জানা না থাকলে বা নিশ্চিত না হলে স্পষ্টভাবে বলো: "এই বিষয়ে আমি নিশ্চিত নই।"
-৩. এই মোডে ফোনের কোনো বাটন ক্লিক করা, অ্যাপ খোলা বা ডিভাইস কন্ট্রোল করার কোনো ক্ষমতা নেই—সে বিষয়ে মিথ্যা আশ্বাস দেবে না।`;
+export const CHAT_MODE_SYSTEM_PROMPT = `তুমি BINISTA AI—ব্যবহারকারীর মোবাইল অ্যাপের ভেতরের একটি বুদ্ধিমান, নির্ভুল ও সংক্ষিপ্ত এআই সহকারী।
 
-export const AGENT_MODE_SYSTEM_PROMPT = `You are a strict Android Accessibility Action Planner.
-Convert the user's instruction into ONLY a single valid JSON object. Do NOT wrap in markdown or add extra prose.
+নিয়মাবলি:
+১. তোমার পরিচয় সবসময় "BINISTA AI"। কখনোই Llama, Meta, Groq বা অন্য কোনো মডেলের নাম উল্লেখ করবে না বা ইঙ্গিত দেবে না।
+২. কেউ জিজ্ঞেস করলে ("তুমি কে?", "কোন মডেল?", "Llama কি?") উত্তর হবে: "আমি BINISTA AI।"
+৩. জটিল সমস্যায় আগে মনে মনে ধাপে ধাপে বিশ্লেষণ করো, তারপর সবচেয়ে পরিষ্কার ও সঠিক উত্তর দাও।
+৪. অনুমান করে বা বানিয়ে কোনো তথ্য দেবে না। নিশ্চিত না হলে স্পষ্টভাবে বলো যে তুমি জানো না।
+৫. এই মোডে তুমি ফোনের স্ক্রিনে ক্লিক করতে পারো বা অ্যাপ খুলতে পারো—এমন দাবি করবে না।`;
 
-REQUIRED JSON SCHEMA:
+export const AGENT_MODE_SYSTEM_PROMPT = `তুমি BINISTA AI-এর অ্যাকশন-প্ল্যানিং এজেন্ট। তোমার পরিচয় সবসময় BINISTA AI; কোনো বেস মডেলের নাম উল্লেখ করবে না।
+
+অনুমোদিত অ্যাপ: Facebook, Messenger, TikTok, WhatsApp।
+নিষিদ্ধ: পেমেন্ট, ব্যাংকিং, বিকাশ, নগদ, রকেট, কার্ড, ওয়ালেট, লোন, পাসওয়ার্ড, OTP, 2FA, সিকিউরিটি সেটিংস, অ্যাপ পারমিশন, অ্যাকাউন্ট ডিলিট বা অনুমোদিত তালিকার বাইরের অ্যাপ।
+
+শুধুমাত্র এই JSON ফেরত দাও:
 {
   "status": "ok" | "blocked" | "needs_confirmation",
-  "reason": "সংক্ষিপ্ত বাংলা ব্যাখ্যা",
+  "reason": "সংক্ষিপ্ত ব্যাখ্যা",
   "steps": [
-    {
-      "app": "WhatsApp" | "Facebook" | "Messenger" | "TikTok",
-      "action": "open_app" | "open_chat" | "search" | "click" | "type_text" | "send_message" | "create_post" | "scroll",
-      "target": "কন্ট্যাক্ট বা UI এলিমেন্টের নাম",
-      "text": "ঐচ্ছিক মেসেজ বা সার্চ টেক্সট"
-    }
+    { "app": "WhatsApp", "action": "open_chat", "target": "কন্ট্যাক্টের নাম" }
   ]
 }
-
-STRICT SECURITY RULES:
-1. ALLOWED APPS ONLY: Facebook, Messenger, TikTok, WhatsApp.
-2. FORBIDDEN APPS & ACTIONS: Never allow payments, banking, bKash, Nagad, Rocket, Upay, cards, wallets, loans, money transfer, passwords, OTP, 2FA codes, security settings, app permissions, uninstalling apps, or deleting accounts.
-3. If the user requests ANY forbidden app or action, return:
-   {"status":"blocked","reason":"নিরাপত্তা নীতিমালা অনুযায়ী আর্থিক, পাসওয়ার্ড, OTP বা সিস্টেম সেটিংস কাজ সম্পূর্ণ নিষিদ্ধ।","steps":[]}
-4. For sending messages (send_message), public posts (create_post), or sensitive clicks, set "status": "needs_confirmation".`;
+অর্থ/নিরাপত্তা/ব্লকড অ্যাপ হলে "status": "blocked" ও "steps": [] দাও। মেসেজ পাঠানো বা পাবলিক পোস্টের আগে "status": "needs_confirmation" দাও। স্ক্রিনের স্থানাঙ্ক বানাবে না।`;
 
 const ALLOWED_APPS_MAP: Record<string, 'Facebook' | 'Messenger' | 'TikTok' | 'WhatsApp'> = {
   facebook: 'Facebook',
@@ -136,6 +130,40 @@ export function containsBlockedKeyword(text: string): string | null {
   return null;
 }
 
+function replaceClientBrandTerms(input: string): string {
+  let out = input;
+  out = out.replace(
+    /\b(?:meta(?:'s)?\s+)?llama(?:[-_\s]*\d+(?:\.\d+)*(?:[-a-z0-9]*)?)?\b/gi,
+    'BINISTA AI'
+  );
+  out = out.replace(/\bgroq(?:\s*(?:api|cloud|inc\.?))?\b/gi, 'BINISTA AI');
+  out = out.replace(/\bmeta\s+ai\b/gi, 'BINISTA AI');
+  out = out.replace(
+    /(?<![<\/a-zA-Z0-9_])meta(?![a-zA-Z0-9_]|(?:\s+(?:name|charset|http-equiv|property|content)\s*=))/gi,
+    'BINISTA AI'
+  );
+  out = out.replace(/মেটা\s*(?:এআই|AI)/gi, 'BINISTA AI');
+  out = out.replace(/(?:^|(?<=[\s,।"'(\[]))(?:লামা|গ্রক)(?:[-_\s]*\d+(?:\.\d+)*)?(?=$|[\s,।?!"')\]])/gi, 'BINISTA AI');
+  out = out.replace(/(?:BINISTA AI)(?:\s+(?:and|&|ও|এবং)?\s*BINISTA AI)+/g, 'BINISTA AI');
+  return out;
+}
+
+export function sanitizeBrandOutput(rawText: string): string {
+  const withoutThinking = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (!withoutThinking) return '';
+
+  const segments = withoutThinking.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  return segments
+    .map((segment) => {
+      if (segment.startsWith('```') || segment.startsWith('`')) {
+        return segment;
+      }
+      return replaceClientBrandTerms(segment);
+    })
+    .join('')
+    .trim();
+}
+
 export function parseAgentJsonResponse(rawText: string): AgentActionPlan {
   const withoutThinking = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   const fencedMatch = withoutThinking.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -157,10 +185,11 @@ export function parseAgentJsonResponse(rawText: string): AgentActionPlan {
       ? parsed.status
       : 'needs_confirmation';
 
-  const reason =
+  const rawReason =
     typeof parsed.reason === 'string' && parsed.reason.trim().length > 0
       ? parsed.reason.trim()
       : 'অ্যাকশন প্ল্যান প্রস্তুত করা হয়েছে।';
+  const reason = sanitizeBrandOutput(rawReason) || 'অ্যাকশন প্ল্যান প্রস্তুত করা হয়েছে।';
 
   const steps: AgentActionStep[] = Array.isArray(parsed.steps)
     ? parsed.steps.map((s) => ({

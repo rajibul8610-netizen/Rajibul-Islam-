@@ -1,10 +1,14 @@
 import {
   AdminConfigResponse,
+  AdminPaymentRequest,
   AdminProviderInput,
   AppMode,
   ChatMessage,
+  PaymentAccountsConfig,
+  PaymentMethod,
   ProviderAdapterType,
   PublicAppConfig,
+  TopUpInvoiceRecord,
 } from '../types/chat';
 
 function resolveApiBase(backendUrl: string): string {
@@ -40,9 +44,20 @@ export async function sendProxyChat(params: {
   mode: AppMode;
   messages: ChatMessage[];
   maxTokens?: string;
+  customInstructions?: string;
+  memoryContext?: string;
   signal?: AbortSignal;
 }): Promise<{ content: string; model: string; providerId: string; displayName: string }> {
-  const { backendUrl, providerId, mode, messages, maxTokens, signal } = params;
+  const {
+    backendUrl,
+    providerId,
+    mode,
+    messages,
+    maxTokens,
+    customInstructions,
+    memoryContext,
+    signal,
+  } = params;
   const base = resolveApiBase(backendUrl);
   const parsedMaxTokens = maxTokens ? Number.parseInt(maxTokens.trim(), 10) : NaN;
 
@@ -58,6 +73,10 @@ export async function sendProxyChat(params: {
       ...(!Number.isNaN(parsedMaxTokens) && parsedMaxTokens > 0
         ? { maxTokens: parsedMaxTokens }
         : {}),
+      ...(customInstructions?.trim()
+        ? { customInstructions: customInstructions.trim() }
+        : {}),
+      ...(memoryContext?.trim() ? { memoryContext: memoryContext.trim() } : {}),
     }),
     signal,
   });
@@ -72,6 +91,31 @@ export async function sendProxyChat(params: {
     providerId: string;
     displayName: string;
   };
+}
+
+export async function submitServerPaymentRequest(
+  backendUrl: string,
+  idToken: string,
+  payload: {
+    method: PaymentMethod;
+    packageId: string;
+    trxId: string;
+  }
+): Promise<TopUpInvoiceRecord> {
+  const base = resolveApiBase(backendUrl);
+  const res = await fetch(`${base}/api/payments/submit`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(await parseError(res, 'পেমেন্ট অনুরোধ জমা দেওয়া যায়নি'));
+  }
+  const data = (await res.json()) as { record: TopUpInvoiceRecord };
+  return data.record;
 }
 
 export async function fetchAdminConfig(
@@ -97,6 +141,8 @@ export async function saveAdminConfig(
     defaultAgentProviderId: string | null;
     chatFreeLimit: number;
     agentFreeLimit: number;
+    defaultMaxTokens?: number | null;
+    paymentAccounts?: PaymentAccountsConfig;
   }
 ): Promise<AdminConfigResponse> {
   const base = resolveApiBase(backendUrl);
@@ -112,6 +158,61 @@ export async function saveAdminConfig(
     throw new Error(await parseError(res, 'Failed to save admin config'));
   }
   return (await res.json()) as AdminConfigResponse;
+}
+
+export async function fetchAdminPayments(
+  backendUrl: string,
+  idToken: string
+): Promise<AdminPaymentRequest[]> {
+  const base = resolveApiBase(backendUrl);
+  const res = await fetch(`${base}/api/admin/payments`, {
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  if (!res.ok) {
+    throw new Error(await parseError(res, 'Failed to load payment queue'));
+  }
+  const data = (await res.json()) as { payments: AdminPaymentRequest[] };
+  return data.payments ?? [];
+}
+
+export async function approveServerPayment(
+  backendUrl: string,
+  idToken: string,
+  trxId: string,
+  adminNote = ''
+): Promise<void> {
+  const base = resolveApiBase(backendUrl);
+  const res = await fetch(`${base}/api/admin/payments/${encodeURIComponent(trxId)}/approve`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ adminNote }),
+  });
+  if (!res.ok && res.status !== 404 && res.status !== 409) {
+    throw new Error(await parseError(res, 'Failed to approve payment on server'));
+  }
+}
+
+export async function rejectServerPayment(
+  backendUrl: string,
+  idToken: string,
+  trxId: string,
+  adminNote = ''
+): Promise<void> {
+  const base = resolveApiBase(backendUrl);
+  const res = await fetch(`${base}/api/admin/payments/${encodeURIComponent(trxId)}/reject`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ adminNote }),
+  });
+  if (!res.ok && res.status !== 404 && res.status !== 409) {
+    throw new Error(await parseError(res, 'Failed to reject payment on server'));
+  }
 }
 
 export async function testAdminProvider(

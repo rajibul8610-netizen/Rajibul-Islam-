@@ -1,13 +1,16 @@
 import {
   ChatThread,
   ClientSettings,
+  CustomizeAiSettings,
   DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_CUSTOMIZE_AI,
   ThemeMode,
 } from '../types/chat';
 import { resetDailyUsageStorage } from './usageLimits';
 
 const KEYS = {
   CLIENT_SETTINGS: 'relaychat_client_settings_v2',
+  CUSTOMIZE_AI: 'binista_customize_ai_v1',
   LEGACY_API_SETTINGS: 'relaychat_api_settings_v1',
   LEGACY_PROFILES: 'relaychat_saved_profiles_v1',
   THREADS: 'relaychat_chat_threads_v1',
@@ -101,6 +104,47 @@ export function saveTheme(theme: ThemeMode): void {
   } catch {
     // Ignore storage errors
   }
+}
+
+export function loadCustomizeAiSettings(): CustomizeAiSettings {
+  const stored = safeRead<Partial<CustomizeAiSettings>>(KEYS.CUSTOMIZE_AI, {});
+  return {
+    customInstructions:
+      typeof stored.customInstructions === 'string'
+        ? stored.customInstructions.slice(0, 600)
+        : DEFAULT_CUSTOMIZE_AI.customInstructions,
+    memoryEnabled:
+      typeof stored.memoryEnabled === 'boolean'
+        ? stored.memoryEnabled
+        : DEFAULT_CUSTOMIZE_AI.memoryEnabled,
+    memories: Array.isArray(stored.memories)
+      ? stored.memories
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .slice(0, 12)
+      : [],
+  };
+}
+
+export function saveCustomizeAiSettings(settings: CustomizeAiSettings): void {
+  safeWrite(KEYS.CUSTOMIZE_AI, {
+    customInstructions: settings.customInstructions.trim().slice(0, 600),
+    memoryEnabled: settings.memoryEnabled,
+    memories: settings.memories.slice(0, 12),
+  });
+}
+
+export function extractMemoryCandidate(userMessage: string): string | null {
+  const clean = userMessage.replace(/\s+/g, ' ').trim();
+  if (clean.length < 6 || clean.length > 160) return null;
+
+  const patterns = [
+    /(?:^|\s)(?:মনে রাখো|মনে রেখো|নোট রাখো|আমার নাম|আমি একজন|আমার পেশা|আমি পছন্দ করি)/i,
+    /(?:^|\s)(?:remember that|my name is|i am a|i work as|i prefer|please call me)/i,
+  ];
+  if (patterns.some((p) => p.test(clean))) {
+    return clean;
+  }
+  return null;
 }
 
 export function clearAllStoredData(): ClientSettings {

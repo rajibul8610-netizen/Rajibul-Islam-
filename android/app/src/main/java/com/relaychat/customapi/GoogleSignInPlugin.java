@@ -1,7 +1,13 @@
 package com.relaychat.customapi;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
+import android.os.Build;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -16,12 +22,26 @@ import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
 import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes;
 import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.tasks.Task;
+import java.security.MessageDigest;
+import java.util.Locale;
 
 @CapacitorPlugin(name = "GoogleSignInBridge")
 public class GoogleSignInPlugin extends Plugin {
 
+    private String resolveServerClientId() {
+        Context ctx = getContext();
+        int defaultId = ctx.getResources().getIdentifier("default_web_client_id", "string", ctx.getPackageName());
+        if (defaultId != 0) {
+            String fromGoogleServices = ctx.getString(defaultId).trim();
+            if (!fromGoogleServices.isEmpty() && !fromGoogleServices.startsWith("YOUR_")) {
+                return fromGoogleServices;
+            }
+        }
+        return ctx.getString(R.string.server_client_id).trim();
+    }
+
     private GoogleSignInClient buildClient() {
-        String serverClientId = getContext().getString(R.string.server_client_id).trim();
+        String serverClientId = resolveServerClientId();
         GoogleSignInOptions gso = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
                 .requestIdToken(serverClientId)
                 .requestEmail()
@@ -30,9 +50,72 @@ public class GoogleSignInPlugin extends Plugin {
         return GoogleSignIn.getClient(getActivity(), gso);
     }
 
+    private String[] getApkFingerprints() {
+        String sha1 = "";
+        String sha256 = "";
+        try {
+            Context ctx = getContext();
+            PackageManager pm = ctx.getPackageManager();
+            String pkg = ctx.getPackageName();
+            Signature[] signatures = null;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageInfo info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES);
+                SigningInfo signingInfo = info.signingInfo;
+                if (signingInfo != null) {
+                    signatures = signingInfo.hasMultipleSigners()
+                            ? signingInfo.getApkContentsSigners()
+                            : signingInfo.getSigningCertificateHistory();
+                }
+            } else {
+                signatures = getLegacySignatures(pm, pkg);
+            }
+
+            if (signatures != null && signatures.length > 0) {
+                byte[] certBytes = signatures[0].toByteArray();
+                sha1 = digestHex(certBytes, "SHA-1");
+                sha256 = digestHex(certBytes, "SHA-256");
+            }
+        } catch (Exception ignored) {
+            // Leave empty if unavailable
+        }
+        return new String[] { sha1, sha256 };
+    }
+
+    @SuppressWarnings("deprecation")
+    private Signature[] getLegacySignatures(PackageManager pm, String pkg) throws PackageManager.NameNotFoundException {
+        PackageInfo info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES);
+        return info.signatures;
+    }
+
+    private String digestHex(byte[] input, String algorithm) {
+        try {
+            MessageDigest md = MessageDigest.getInstance(algorithm);
+            byte[] digest = md.digest(input);
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < digest.length; i++) {
+                if (i > 0) sb.append(':');
+                sb.append(String.format(Locale.US, "%02X", digest[i] & 0xFF));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    @PluginMethod
+    public void getSigningInfo(PluginCall call) {
+        String[] fp = getApkFingerprints();
+        JSObject ret = new JSObject();
+        ret.put("packageName", getContext().getPackageName());
+        ret.put("sha1", fp[0]);
+        ret.put("sha256", fp[1]);
+        call.resolve(ret);
+    }
+
     @PluginMethod
     public void signIn(PluginCall call) {
-        String serverClientId = getContext().getString(R.string.server_client_id).trim();
+        String serverClientId = resolveServerClientId();
         if (serverClientId.isEmpty() || serverClientId.startsWith("YOUR_")) {
             call.reject("Missing server_client_id in android/app/src/main/res/values/strings.xml.");
             return;
@@ -83,7 +166,9 @@ public class GoogleSignInPlugin extends Plugin {
             if (code == GoogleSignInStatusCodes.SIGN_IN_CANCELLED) {
                 call.reject("Google Sign-In cancelled.");
             } else if (code == GoogleSignInStatusCodes.DEVELOPER_ERROR) {
-                call.reject("Google Sign-In configuration error (Code 10): Add package com.relaychat.customapi and your keystore SHA-1 to Firebase / Google Cloud Console.");
+                String[] fp = getApkFingerprints();
+                String pkg = getContext().getPackageName();
+                call.reject("CODE_10_CONFIG|pkg=" + pkg + "|sha1=" + fp[0] + "|sha256=" + fp[1]);
             } else {
                 call.reject("Google Sign-In failed (code " + code + "): " + GoogleSignInStatusCodes.getStatusCodeString(code));
             }

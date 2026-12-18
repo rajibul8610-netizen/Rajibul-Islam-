@@ -7,6 +7,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(AgentBridgePlugin.class);
+        registerPlugin(AgentVoicePlugin.class);
         registerPlugin(GoogleSignInPlugin.class);
         super.onCreate(savedInstanceState);
     }

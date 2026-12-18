@@ -76,7 +76,7 @@
     },
     "TopUpTransaction": {
       "title": "TopUpTransaction",
-      "description": "Immutable record of a redeemed bKash TrxID top-up linked to a specific user UID.",
+      "description": "Submitted mobile-banking TrxID payment invoice linked to a specific user UID, starting in pending status until admin verification.",
       "type": "object",
       "properties": {
         "uid": {
@@ -88,10 +88,15 @@
         },
         "trxId": {
           "type": "string",
-          "description": "Uppercase alphanumeric bKash Transaction ID matching document ID.",
+          "description": "Uppercase alphanumeric Transaction ID matching document ID.",
           "minLength": 6,
           "maxLength": 32,
           "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "method": {
+          "type": "string",
+          "description": "Selected Bangladesh MFS gateway.",
+          "enum": ["bkash", "nagad", "rocket"]
         },
         "packageId": {
           "type": "string",
@@ -99,27 +104,149 @@
           "minLength": 1,
           "maxLength": 32
         },
+        "packageLabel": {
+          "type": "string",
+          "description": "Human-readable package tier name.",
+          "minLength": 1,
+          "maxLength": 64
+        },
         "amountBdt": {
           "type": "integer",
           "description": "Package price in BDT."
         },
         "creditsAdded": {
           "type": "integer",
-          "description": "Credits granted by this transaction."
+          "description": "Credits to grant once approved."
+        },
+        "status": {
+          "type": "string",
+          "description": "Verification status controlled exclusively by admin.",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "adminNote": {
+          "type": "string",
+          "description": "Optional note recorded by admin during verification.",
+          "minLength": 0,
+          "maxLength": 240
         },
         "createdAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp of top-up redemption."
+          "description": "Server timestamp of TrxID submission."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last status update."
         }
       },
       "required": [
         "uid",
         "trxId",
+        "method",
         "packageId",
+        "packageLabel",
         "amountBdt",
         "creditsAdded",
-        "createdAt"
+        "status",
+        "adminNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentVerificationRequest": {
+      "title": "PaymentVerificationRequest",
+      "description": "Global TrxID verification ledger indexed by normalized TrxID to enforce global uniqueness and allow admin approval or rejection.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Submitter Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified submitter email address.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "userName": {
+          "type": "string",
+          "description": "Submitter display name.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "trxId": {
+          "type": "string",
+          "description": "Uppercase alphanumeric Transaction ID matching document ID.",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "method": {
+          "type": "string",
+          "description": "Selected payment channel.",
+          "enum": ["bkash", "nagad", "rocket"]
+        },
+        "packageId": {
+          "type": "string",
+          "description": "Selected top-up package identifier.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "packageLabel": {
+          "type": "string",
+          "description": "Human-readable package tier name.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "amountBdt": {
+          "type": "integer",
+          "description": "Total payable amount in BDT."
+        },
+        "creditsAdded": {
+          "type": "integer",
+          "description": "Credits granted upon admin approval."
+        },
+        "status": {
+          "type": "string",
+          "description": "Verification workflow status.",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "adminNote": {
+          "type": "string",
+          "description": "Optional reason recorded by admin.",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of TrxID submission."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last status update."
+        }
+      },
+      "required": [
+        "uid",
+        "userEmail",
+        "userName",
+        "trxId",
+        "method",
+        "packageId",
+        "packageLabel",
+        "amountBdt",
+        "creditsAdded",
+        "status",
+        "adminNote",
+        "createdAt",
+        "updatedAt"
       ]
     }
   },
@@ -130,7 +257,11 @@
     },
     "/users/{userId}/topups/{trxId}": {
       "schema": { "$ref": "#/entities/TopUpTransaction" },
-      "description": "Subcollection of redeemed bKash transaction IDs owned by the user to prevent duplicate redemption."
+      "description": "Subcollection of user payment invoices tracking pending verification, approved, and rejected TrxIDs."
+    },
+    "/paymentRequests/{trxId}": {
+      "schema": { "$ref": "#/entities/PaymentVerificationRequest" },
+      "description": "Global payment verification queue indexed by TrxID to prevent duplicate TrxID reuse across accounts and power admin review."
     }
   }
 }

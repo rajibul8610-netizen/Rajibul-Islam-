@@ -7,6 +7,8 @@ import {
   Lock,
   Menu,
   MessageSquare,
+  Mic,
+  MicOff,
   RotateCcw,
   Send,
   Shield,
@@ -38,6 +40,10 @@ interface ChatViewProps {
   isGenerating: boolean;
   accessibilityEnabled: boolean;
   isNativeAndroid: boolean;
+  voiceListening: boolean;
+  voiceMuted: boolean;
+  voicePartial: string;
+  voiceError: string | null;
   onModeChange: (next: AppMode) => void;
   onSelectProvider: (id: string) => void;
   onSendMessage: (text: string) => void;
@@ -49,6 +55,9 @@ interface ChatViewProps {
   onOpenAdmin?: () => void;
   onOpenTopUp: () => void;
   onOpenAccessibilitySettings: () => void;
+  onStartVoice: () => void;
+  onStopVoice: () => void;
+  onToggleVoiceMute: () => void;
   onRequestExecutePlan: (
     msgId: string,
     plan: AgentActionPlan,
@@ -73,6 +82,10 @@ export function ChatView({
   isGenerating,
   accessibilityEnabled,
   isNativeAndroid,
+  voiceListening,
+  voiceMuted,
+  voicePartial,
+  voiceError,
   onModeChange,
   onSelectProvider,
   onSendMessage,
@@ -84,6 +97,9 @@ export function ChatView({
   onOpenAdmin,
   onOpenTopUp,
   onOpenAccessibilitySettings,
+  onStartVoice,
+  onStopVoice,
+  onToggleVoiceMute,
   onRequestExecutePlan,
 }: ChatViewProps) {
   const [draft, setDraft] = useState('');
@@ -179,7 +195,7 @@ export function ChatView({
             />
           </div>
 
-          {/* Right: Quota + Clear + Robot Avatar (matching Screen 3 top-right mascot) */}
+          {/* Right: Quota + Clear + Robot Avatar */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <button
               type="button"
@@ -361,8 +377,8 @@ export function ChatView({
                       <div className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white/90">
                         {mode === 'chat' ? 'CHAT MODE' : 'AGENT MODE'}
                       </div>
-                      <div className="text-xs font-mono text-slate-600 dark:text-indigo-200/80 mt-0.5">
-                        {selectedProvider?.displayName} · {selectedProvider?.modelName}
+                      <div className="text-xs font-semibold text-slate-600 dark:text-indigo-200/80 mt-0.5">
+                        {selectedProvider?.displayName || 'BINISTA AI'} · BINISTA AI
                       </div>
                     </div>
                     <RobotMascot size="md" />
@@ -370,13 +386,13 @@ export function ChatView({
                   <div className="p-5 sm:p-6 space-y-3">
                     <h2 className="text-base font-semibold text-slate-900 dark:text-white">
                       {mode === 'chat'
-                        ? 'নির্ভুল বাংলা সহকারী প্রস্তুত'
-                        : 'নিরাপদ Android অটোমেশন প্রস্তুত'}
+                        ? 'BINISTA AI সহকারী প্রস্তুত'
+                        : 'নিরাপদ ভয়েস ও Android অটোমেশন প্রস্তুত'}
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/85 leading-relaxed">
                       {mode === 'chat'
-                        ? 'যেকোনো প্রশ্ন করুন—কম temperature (0.1–0.2) ব্যবহার করে বানানো তথ্য ছাড়াই পরিষ্কার উত্তর দেওয়া হবে।'
-                        : 'নির্দেশ দিন (যেমন: "WhatsApp-এ মাকে সালাম লিখে পাঠাও")। অনুমোদিত অ্যাপ ছাড়া বাকি সব অ্যাকশন হার্ড-কোডেডভাবে সুরক্ষিত।'}
+                        ? 'যেকোনো প্রশ্ন করুন—আমি BINISTA AI, ধাপে ধাপে যুক্তি সাজিয়ে নির্ভুল ও পরিষ্কার উত্তর দেব।'
+                        : 'লিখে বা মাইক বাটনে ট্যাপ করে মুখে নির্দেশ দিন (যেমন: "WhatsApp-এ রাহিমকে মেসেজ পাঠাও")। "থামো" বা "বন্ধ করো" বললে ভয়েস বন্ধ হবে।'}
                     </p>
                     <button
                       type="button"
@@ -400,7 +416,7 @@ export function ChatView({
                   key={msg.id}
                   className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                 >
-                  {/* Timestamp above bubble (matching Screen 3) */}
+                  {/* Timestamp above bubble */}
                   <div
                     className={`mb-1.5 px-1 flex items-center gap-2 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums ${
                       !isUser ? 'pl-12' : ''
@@ -430,7 +446,7 @@ export function ChatView({
                       </div>
                     )}
 
-                    {/* Screen 3 Style: Crisp White User Bubble / Dark Assistant Bubble */}
+                    {/* Message Bubble */}
                     <div
                       className={`rounded-2xl px-4 py-3 ${
                         isUser
@@ -511,11 +527,100 @@ export function ChatView({
         </div>
       </div>
 
-      {/* Screen 3 Style Pill Input + Separate Circular Electric Lime Send Button */}
+      {/* Bottom Composer + Agent Mode Live Voice Indicator */}
       <div className="relative z-20 shrink-0 px-3 py-3 sm:px-6 pb-safe bg-gradient-to-t from-slate-50 via-slate-50/95 to-transparent dark:from-[#0A0B10] dark:via-[#0A0B10]/95 dark:to-transparent">
-        <form onSubmit={handleSubmit} className="max-w-3xl mx-auto">
+        <form onSubmit={handleSubmit} className="max-w-3xl mx-auto space-y-2.5">
+          {/* Live Voice Status Banner (Strictly Agent Mode Only) */}
+          {mode === 'agent' && (voiceListening || voiceError) && (
+            <div
+              className={`rounded-2xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-sm ${
+                voiceError
+                  ? 'border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-200'
+                  : 'border-indigo-200 dark:border-[#C8F32B]/40 bg-white dark:bg-[#161822] text-slate-900 dark:text-white'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                {voiceError ? (
+                  <AlertCircle className="w-4 h-4 shrink-0 text-red-500" />
+                ) : (
+                  <div className="flex items-end gap-0.5 h-4 shrink-0" aria-hidden="true">
+                    <span
+                      className={`w-1 rounded-full ${
+                        voiceMuted
+                          ? 'h-1.5 bg-slate-400'
+                          : 'h-3 bg-indigo-600 dark:bg-[#C8F32B] animate-pulse motion-reduce:animate-none'
+                      }`}
+                    />
+                    <span
+                      className={`w-1 rounded-full ${
+                        voiceMuted
+                          ? 'h-1.5 bg-slate-400'
+                          : 'h-4 bg-indigo-600 dark:bg-[#C8F32B] animate-pulse motion-reduce:animate-none'
+                      }`}
+                    />
+                    <span
+                      className={`w-1 rounded-full ${
+                        voiceMuted
+                          ? 'h-1.5 bg-slate-400'
+                          : 'h-2.5 bg-indigo-600 dark:bg-[#C8F32B] animate-pulse motion-reduce:animate-none'
+                      }`}
+                    />
+                  </div>
+                )}
+
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold truncate">
+                    {voiceError
+                      ? voiceError
+                      : voiceMuted
+                      ? 'Voice Paused (Agent Mode)'
+                      : 'Listening (Agent Mode)'}
+                  </div>
+                  {!voiceError && (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {voicePartial
+                        ? `“${voicePartial}”`
+                        : 'কমান্ড বলুন… ("থামো" বা "বন্ধ করো" বললে বন্ধ হবে)'}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {voiceListening && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onToggleVoiceMute}
+                    className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-full border border-slate-200 dark:border-white/[0.12] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] whitespace-nowrap"
+                  >
+                    {voiceMuted ? (
+                      <>
+                        <Mic className="w-3.5 h-3.5" />
+                        <span>Resume</span>
+                      </>
+                    ) : (
+                      <>
+                        <MicOff className="w-3.5 h-3.5" />
+                        <span>Mute</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onStopVoice}
+                    className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-semibold whitespace-nowrap"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    <span>Stop Voice</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {!hasActiveModel && (
-            <div className="mb-2 flex items-center justify-between gap-3 px-2 text-xs text-amber-700 dark:text-amber-400">
+            <div className="flex items-center justify-between gap-3 px-2 text-xs text-amber-700 dark:text-amber-400">
               <span className="truncate">
                 {onOpenAdmin
                   ? 'চ্যাট শুরু করতে Admin Panel থেকে একটি মডেল চালু করুন।'
@@ -533,7 +638,7 @@ export function ChatView({
             </div>
           )}
 
-          <div className="flex items-end gap-2.5">
+          <div className="flex items-end gap-2">
             <div className="flex-1 flex items-end rounded-[26px] border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#161822] px-4 py-1 shadow-lg focus-within:border-slate-400 dark:focus-within:border-[#C8F32B]/60 transition-colors">
               <textarea
                 ref={textareaRef}
@@ -553,6 +658,23 @@ export function ChatView({
                 className="flex-1 min-h-[42px] max-h-36 resize-none bg-transparent py-2.5 text-[15px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
               />
             </div>
+
+            {/* Agent Mode Live Voice Button (Never shown in Chat Mode) */}
+            {mode === 'agent' && (
+              <button
+                type="button"
+                onClick={voiceListening ? onStopVoice : onStartVoice}
+                className={`min-h-[48px] min-w-[48px] rounded-full flex items-center justify-center transition-all shrink-0 shadow-md ${
+                  voiceListening
+                    ? 'bg-red-600 text-white hover:bg-red-700'
+                    : 'border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-[#161822] text-slate-700 dark:text-[#C8F32B] hover:bg-slate-100 dark:hover:bg-white/[0.08]'
+                }`}
+                aria-label={voiceListening ? 'Stop Agent Voice' : 'Start Agent Voice Command'}
+                title={voiceListening ? 'Stop Voice' : 'Voice Command (Agent Mode)'}
+              >
+                {voiceListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              </button>
+            )}
 
             {isGenerating ? (
               <button

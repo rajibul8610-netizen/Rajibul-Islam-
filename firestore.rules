@@ -15,6 +15,14 @@ service cloud.firestore {
       return id is string && id.size() >= 6 && id.size() <= 32 && id.matches('^[A-Z0-9_\\-]+$');
     }
 
+    function isValidMethod(m) {
+      return m is string && (m == 'bkash' || m == 'nagad' || m == 'rocket');
+    }
+
+    function isValidPaymentStatus(s) {
+      return s is string && (s == 'pending' || s == 'approved' || s == 'rejected');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -96,34 +104,110 @@ service cloud.firestore {
       return data.keys().hasAll([
         'uid',
         'trxId',
+        'method',
         'packageId',
+        'packageLabel',
         'amountBdt',
         'creditsAdded',
-        'createdAt'
+        'status',
+        'adminNote',
+        'createdAt',
+        'updatedAt'
       ])
       && data.keys().hasOnly([
         'uid',
         'trxId',
+        'method',
         'packageId',
+        'packageLabel',
         'amountBdt',
         'creditsAdded',
-        'createdAt'
+        'status',
+        'adminNote',
+        'createdAt',
+        'updatedAt'
       ])
       && isValidId(data.uid)
       && data.uid == userId
-      && data.uid == request.auth.uid
       && isValidTrxId(data.trxId)
       && data.trxId == trxId
+      && isValidMethod(data.method)
       && data.packageId is string
       && data.packageId.size() >= 1
       && data.packageId.size() <= 32
+      && data.packageLabel is string
+      && data.packageLabel.size() >= 1
+      && data.packageLabel.size() <= 64
       && data.amountBdt is int
       && data.amountBdt > 0
       && data.amountBdt <= 100000
       && data.creditsAdded is int
       && data.creditsAdded > 0
       && data.creditsAdded <= 10000
-      && data.createdAt is timestamp;
+      && isValidPaymentStatus(data.status)
+      && data.adminNote is string
+      && data.adminNote.size() <= 240
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRequest(data, trxId) {
+      return data.keys().hasAll([
+        'uid',
+        'userEmail',
+        'userName',
+        'trxId',
+        'method',
+        'packageId',
+        'packageLabel',
+        'amountBdt',
+        'creditsAdded',
+        'status',
+        'adminNote',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid',
+        'userEmail',
+        'userName',
+        'trxId',
+        'method',
+        'packageId',
+        'packageLabel',
+        'amountBdt',
+        'creditsAdded',
+        'status',
+        'adminNote',
+        'createdAt',
+        'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.userEmail is string
+      && data.userEmail.size() >= 3
+      && data.userEmail.size() <= 254
+      && data.userName is string
+      && data.userName.size() <= 120
+      && isValidTrxId(data.trxId)
+      && data.trxId == trxId
+      && isValidMethod(data.method)
+      && data.packageId is string
+      && data.packageId.size() >= 1
+      && data.packageId.size() <= 32
+      && data.packageLabel is string
+      && data.packageLabel.size() >= 1
+      && data.packageLabel.size() <= 64
+      && data.amountBdt is int
+      && data.amountBdt > 0
+      && data.amountBdt <= 100000
+      && data.creditsAdded is int
+      && data.creditsAdded > 0
+      && data.creditsAdded <= 10000
+      && isValidPaymentStatus(data.status)
+      && data.adminNote is string
+      && data.adminNote.size() <= 240
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
     }
 
     // Boot-time connection probe doc (no PII)
@@ -131,7 +215,7 @@ service cloud.firestore {
       allow get: if isSignedIn();
     }
 
-    // Private User Profile, Daily Quota & Credits (PII strictly restricted to owner or admin)
+    // Private User Profile, Daily Quota & Credits (non-admins can never self-grant credits)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
@@ -140,6 +224,7 @@ service cloud.firestore {
         && isOwner(userId)
         && isValidUserQuotaAccount(incoming(), userId)
         && incoming().email == request.auth.token.email
+        && incoming().credits == 0
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -152,20 +237,23 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName',
-            'photoURL',
-            'dateKey',
-            'chatUsed',
-            'agentUsed',
-            'credits',
-            'updatedAt'
-          ])
+          (
+            incoming().credits <= existing().credits
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'photoURL',
+              'dateKey',
+              'chatUsed',
+              'agentUsed',
+              'credits',
+              'updatedAt'
+            ])
+          )
         );
 
       allow delete: if false;
 
-      // Subcollection of redeemed bKash TrxIDs (immutable once redeemed)
+      // Subcollection of payment invoices (user creates pending only; admin approves/rejects)
       match /topups/{trxId} {
         allow get: if isValidId(userId) && isValidTrxId(trxId) && (isOwner(userId) || isAdmin());
         allow list: if isValidId(userId) && (isAdmin() || (isOwner(userId) && resource.data.uid == request.auth.uid));
@@ -174,12 +262,67 @@ service cloud.firestore {
           && isValidTrxId(trxId)
           && isOwner(userId)
           && isValidTopUpTransaction(incoming(), userId, trxId)
+          && incoming().status == 'pending'
+          && incoming().adminNote == ''
           && incoming().createdAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId))
-          && getAfter(/databases/$(database)/documents/users/$(userId)).data.credits >= incoming().creditsAdded;
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
 
-        allow update, delete: if false;
+        allow update: if isValidId(userId)
+          && isValidTrxId(trxId)
+          && isAdmin()
+          && isValidTopUpTransaction(incoming(), userId, trxId)
+          && existing().status == 'pending'
+          && (incoming().status == 'approved' || incoming().status == 'rejected')
+          && incoming().uid == existing().uid
+          && incoming().trxId == existing().trxId
+          && incoming().method == existing().method
+          && incoming().packageId == existing().packageId
+          && incoming().packageLabel == existing().packageLabel
+          && incoming().amountBdt == existing().amountBdt
+          && incoming().creditsAdded == existing().creditsAdded
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+
+        allow delete: if false;
       }
+    }
+
+    // Global paymentRequests queue indexed by normalized TrxID (enforces global uniqueness + admin review)
+    match /paymentRequests/{trxId} {
+      allow get: if isValidTrxId(trxId) && isVerifiedUser() && (isAdmin() || resource.data.uid == request.auth.uid);
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
+
+      allow create: if isValidTrxId(trxId)
+        && isVerifiedUser()
+        && isValidPaymentRequest(incoming(), trxId)
+        && incoming().uid == request.auth.uid
+        && incoming().userEmail == request.auth.token.email
+        && incoming().status == 'pending'
+        && incoming().adminNote == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidTrxId(trxId)
+        && isAdmin()
+        && isValidPaymentRequest(incoming(), trxId)
+        && existing().status == 'pending'
+        && (incoming().status == 'approved' || incoming().status == 'rejected')
+        && incoming().uid == existing().uid
+        && incoming().userEmail == existing().userEmail
+        && incoming().userName == existing().userName
+        && incoming().trxId == existing().trxId
+        && incoming().method == existing().method
+        && incoming().packageId == existing().packageId
+        && incoming().packageLabel == existing().packageLabel
+        && incoming().amountBdt == existing().amountBdt
+        && incoming().creditsAdded == existing().creditsAdded
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+
+      allow delete: if false;
     }
   }
 }

@@ -136,7 +136,7 @@ export function redeemBkashTopUp(
 ): DailyUsageState {
   const cleanTrx = trxId.trim().toUpperCase();
   if (cleanTrx.length < 6) {
-    throw new Error('সঠিক bKash Transaction ID (TrxID) লিখুন।');
+    throw new Error('সঠিক Transaction ID (TrxID) লিখুন।');
   }
   if (usage.bKashHistory.some((h) => h.trxId === cleanTrx)) {
     throw new Error('এই TrxID ইতিমধ্যেই ব্যবহার করা হয়েছে।');
@@ -144,13 +144,17 @@ export function redeemBkashTopUp(
 
   const updated: DailyUsageState = {
     ...usage,
-    credits: usage.credits + pkg.credits,
     bKashHistory: [
       {
-        id: `bk_${Date.now()}`,
+        id: cleanTrx,
         trxId: cleanTrx,
+        method: 'bkash',
+        packageId: pkg.id,
+        packageLabel: pkg.label,
         amountBdt: pkg.amountBdt,
         creditsAdded: pkg.credits,
+        status: 'pending',
+        adminNote: '',
         createdAt: Date.now(),
       },
       ...usage.bKashHistory,
