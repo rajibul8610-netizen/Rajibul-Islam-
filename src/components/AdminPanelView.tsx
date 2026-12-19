@@ -22,6 +22,7 @@ import { isAdminAccount } from '../services/adminAccess';
 import {
   approveServerPayment,
   fetchAdminConfig,
+  getEffectiveBackendUrl,
   rejectServerPayment,
   saveAdminConfig,
   testAdminProvider,
@@ -48,6 +49,7 @@ interface AdminPanelViewProps {
   onSaveClientSettings: (next: ClientSettings) => void;
   onPublicConfigRefresh: () => void;
   onBackToChat: () => void;
+  backLabel?: string;
 }
 
 interface ProviderPreset {
@@ -121,9 +123,11 @@ export function AdminPanelView({
   onSaveClientSettings,
   onPublicConfigRefresh,
   onBackToChat,
+  backLabel = 'Back',
 }: AdminPanelViewProps) {
   const [authLoading, setAuthLoading] = useState(true);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [accessDenied, setAccessDenied] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
 
   const [providers, setProviders] = useState<AdminProviderView[]>([]);
   const [defaultChatProviderId, setDefaultChatProviderId] = useState<string | null>(null);
@@ -131,7 +135,9 @@ export function AdminPanelView({
   const [chatFreeLimit, setChatFreeLimit] = useState(20);
   const [agentFreeLimit, setAgentFreeLimit] = useState(5);
   const [defaultMaxTokens, setDefaultMaxTokens] = useState<string>('');
-  const [adminBackendUrl, setAdminBackendUrl] = useState(clientSettings.backendUrl);
+  const [adminBackendUrl, setAdminBackendUrl] = useState(() =>
+    getEffectiveBackendUrl(clientSettings.backendUrl)
+  );
   const [paymentAccounts, setPaymentAccounts] = useState<PaymentAccountsConfig>(
     DEFAULT_PAYMENT_ACCOUNTS
   );
@@ -157,12 +163,16 @@ export function AdminPanelView({
   } | null>(null);
 
   useEffect(() => {
-    setAdminBackendUrl(clientSettings.backendUrl);
+    setAdminBackendUrl(getEffectiveBackendUrl(clientSettings.backendUrl));
   }, [clientSettings.backendUrl]);
 
-  const loadConfig = useCallback(async () => {
+  const loadConfig = useCallback(async (overrideUrl?: string) => {
+    const targetUrl = (overrideUrl ?? backendUrl).trim();
     const idToken = await getSafeToken(user);
-    const cfg = await fetchAdminConfig(backendUrl, idToken);
+    if (!idToken) {
+      throw new Error('Google অ্যাডমিন সেশন টোকেন পাওয়া যায়নি। আবার Google দিয়ে সাইন-ইন করুন।');
+    }
+    const cfg = await fetchAdminConfig(targetUrl, idToken);
     setProviders(cfg.providers);
     setDefaultChatProviderId(cfg.defaultChatProviderId);
     setDefaultAgentProviderId(cfg.defaultAgentProviderId);
@@ -176,6 +186,7 @@ export function AdminPanelView({
     if (cfg.paymentAccounts) {
       setPaymentAccounts(cfg.paymentAccounts);
     }
+    setServerError(null);
   }, [backendUrl, user]);
 
   useEffect(() => {
@@ -183,18 +194,19 @@ export function AdminPanelView({
     const init = async () => {
       if (!isAdminAccount(user)) {
         if (active) {
-          setAuthError('Access denied.');
+          setAccessDenied(true);
           setAuthLoading(false);
         }
         return;
       }
+      setAccessDenied(false);
       setAuthLoading(true);
-      setAuthError(null);
+      setServerError(null);
       try {
         await loadConfig();
       } catch (err) {
         if (!active) return;
-        setAuthError(err instanceof Error ? err.message : 'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে।');
+        setServerError(err instanceof Error ? err.message : 'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে।');
       } finally {
         if (active) setAuthLoading(false);
       }
@@ -236,13 +248,14 @@ export function AdminPanelView({
           ? parsedTokens
           : null;
 
+      const trimmedUrl = adminBackendUrl.trim();
       onSaveClientSettings({
-        backendUrl: adminBackendUrl.trim(),
+        backendUrl: trimmedUrl,
         maxTokens: cleanMaxTokens ? String(cleanMaxTokens) : '',
       });
 
       const idToken = await getSafeToken(user);
-      const updated = await saveAdminConfig(backendUrl, idToken, {
+      const updated = await saveAdminConfig(trimmedUrl, idToken, {
         providers: nextProviders,
         defaultChatProviderId: nextChatId,
         defaultAgentProviderId: nextAgentId,
@@ -251,6 +264,7 @@ export function AdminPanelView({
         defaultMaxTokens: cleanMaxTokens,
         paymentAccounts: nextPaymentAccounts,
       });
+      setServerError(null);
       setProviders(updated.providers);
       setDefaultChatProviderId(updated.defaultChatProviderId);
       setDefaultAgentProviderId(updated.defaultAgentProviderId);
@@ -332,6 +346,13 @@ export function AdminPanelView({
         latencyMs: res.latencyMs,
         detail: res.ok ? res.replyPreview || 'Connected' : res.error || 'Failed',
       });
+    } catch (err) {
+      setTestResult({
+        id: p.id,
+        ok: false,
+        latencyMs: 0,
+        detail: err instanceof Error ? err.message : 'Test failed',
+      });
     } finally {
       setTestingId(null);
     }
@@ -384,29 +405,24 @@ export function AdminPanelView({
     );
   }
 
-  if (authError) {
+  if (accessDenied) {
     return (
       <div className="flex-1 overflow-y-auto bg-slate-50 dark:bg-[#0A0B10] px-4 py-10 sm:px-6">
         <div className="max-w-md mx-auto rounded-3xl border border-red-200 dark:border-red-900/60 bg-white dark:bg-[#161822] p-6 space-y-4 shadow-xl">
           <div className="flex items-center gap-2.5 text-red-600 dark:text-red-400">
             <Lock className="w-5 h-5 shrink-0" />
-            <h1 className="text-base font-bold">Admin Connection Error</h1>
+            <h1 className="text-base font-bold">Access Denied</h1>
           </div>
-          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{authError}</p>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            শুধুমাত্র অনুমোদিত অ্যাডমিন Google অ্যাকাউন্ট দিয়েই Admin Panel খোলা যাবে।
+          </p>
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={() => void loadConfig()}
+              onClick={onBackToChat}
               className="min-h-[40px] px-4 rounded-full bg-slate-900 dark:bg-[#C8F32B] text-white dark:text-[#0A0B10] text-xs font-semibold"
             >
-              Retry
-            </button>
-            <button
-              type="button"
-              onClick={onBackToChat}
-              className="min-h-[40px] px-4 rounded-full border border-slate-200 dark:border-white/[0.1] text-xs font-medium text-slate-700 dark:text-slate-200"
-            >
-              Back to Chat
+              {backLabel}
             </button>
           </div>
         </div>
@@ -445,10 +461,52 @@ export function AdminPanelView({
               onClick={onBackToChat}
               className="min-h-[40px] px-4 rounded-full bg-slate-900 dark:bg-[#C8F32B] text-white dark:text-[#0A0B10] text-xs font-semibold hover:opacity-95 whitespace-nowrap"
             >
-              Back to Chat
+              {backLabel}
             </button>
           </div>
         </div>
+
+        {serverError && (
+          <div className="rounded-3xl border border-amber-300/70 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 p-4 space-y-3">
+            <div className="flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-100">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <div className="space-y-1">
+                <div className="font-semibold">Backend Server সংযোগ হয়নি</div>
+                <p className="leading-relaxed opacity-90">{serverError}</p>
+              </div>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                value={adminBackendUrl}
+                onChange={(e) => setAdminBackendUrl(e.target.value)}
+                placeholder="https://your-hosted-binista-ai.run.app"
+                className="flex-1 min-h-[40px] rounded-xl border border-amber-300 dark:border-amber-700/70 bg-white dark:bg-[#0A0B10] px-3 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#C8F32B]"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const trimmed = adminBackendUrl.trim();
+                  setServerError(null);
+                  onSaveClientSettings({
+                    backendUrl: trimmed,
+                    maxTokens: defaultMaxTokens.trim(),
+                  });
+                  if (trimmed === backendUrl.trim()) {
+                    void loadConfig(trimmed).catch((err) => {
+                      setServerError(
+                        err instanceof Error ? err.message : 'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে।'
+                      );
+                    });
+                  }
+                }}
+                className="min-h-[40px] px-4 rounded-full bg-slate-900 dark:bg-[#C8F32B] text-white dark:text-[#0A0B10] text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                Save URL &amp; Retry
+              </button>
+            </div>
+          </div>
+        )}
 
         {statusMessage && (
           <div className="flex items-center gap-2 rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200">

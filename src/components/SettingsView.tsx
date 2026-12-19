@@ -35,6 +35,7 @@ interface SettingsViewProps {
   onOpenTopUp: () => void;
   onOpenAccessibilitySettings: () => void;
   onBackToChat: () => void;
+  backLabel?: string;
   onSignOut: () => void;
 }
 
@@ -53,6 +54,7 @@ export function SettingsView({
   onOpenTopUp,
   onOpenAccessibilitySettings,
   onBackToChat,
+  backLabel = 'Back',
   onSignOut,
 }: SettingsViewProps) {
   const [instructionsDraft, setInstructionsDraft] = useState(customizeAi.customInstructions);
@@ -134,7 +136,7 @@ export function SettingsView({
             onClick={onBackToChat}
             className="min-h-[44px] px-4 rounded-full border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#161822] text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
           >
-            Back to Chat
+            {backLabel}
           </button>
         </div>
 

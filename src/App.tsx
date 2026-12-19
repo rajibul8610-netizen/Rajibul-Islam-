@@ -1,6 +1,6 @@
 import { User } from 'firebase/auth';
 import { App as CapApp } from '@capacitor/app';
-import { Menu } from 'lucide-react';
+import { ArrowLeft, Menu } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminPanelView } from './components/AdminPanelView';
 import { ChatView } from './components/ChatView';
@@ -142,6 +142,7 @@ export default function App() {
   const [mode, setMode] = useState<AppMode>('chat');
   const [usage, setUsage] = useState<DailyUsageState>(() => createEmptyUsage());
   const [activeTab, setActiveTab] = useState<ActiveTab>('chat');
+  const [tabHistory, setTabHistory] = useState<ActiveTab[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
 
@@ -164,6 +165,12 @@ export default function App() {
   const usageRef = useRef<DailyUsageState>(usage);
   const modeRef = useRef<AppMode>(mode);
   const isGeneratingRef = useRef<boolean>(isGenerating);
+  const activeTabRef = useRef<ActiveTab>(activeTab);
+  const tabHistoryRef = useRef<ActiveTab[]>(tabHistory);
+  const userRef = useRef<User | null>(user);
+  const pendingConfirmRef = useRef(pendingConfirm);
+  const topUpOpenRef = useRef(topUpOpen);
+  const mobileMenuOpenRef = useRef(mobileMenuOpen);
 
   useEffect(() => {
     usageRef.current = usage;
@@ -177,6 +184,89 @@ export default function App() {
     isGeneratingRef.current = isGenerating;
   }, [isGenerating]);
 
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+
+  useEffect(() => {
+    tabHistoryRef.current = tabHistory;
+  }, [tabHistory]);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    pendingConfirmRef.current = pendingConfirm;
+  }, [pendingConfirm]);
+
+  useEffect(() => {
+    topUpOpenRef.current = topUpOpen;
+  }, [topUpOpen]);
+
+  useEffect(() => {
+    mobileMenuOpenRef.current = mobileMenuOpen;
+  }, [mobileMenuOpen]);
+
+  const navigateToTab = useCallback(
+    (nextTab: ActiveTab, options?: { reset?: boolean }) => {
+      const current = activeTabRef.current;
+      if (options?.reset) {
+        tabHistoryRef.current = [];
+        activeTabRef.current = nextTab;
+        setTabHistory([]);
+        setActiveTab(nextTab);
+        return;
+      }
+      if (nextTab === 'home') {
+        // Home acts as the root hub
+        tabHistoryRef.current = [];
+        activeTabRef.current = 'home';
+        setTabHistory([]);
+        setActiveTab('home');
+        return;
+      }
+      if (current === nextTab) return;
+      const nextHist =
+        tabHistoryRef.current[tabHistoryRef.current.length - 1] === current
+          ? tabHistoryRef.current
+          : [...tabHistoryRef.current.slice(-19), current];
+      tabHistoryRef.current = nextHist;
+      activeTabRef.current = nextTab;
+      setTabHistory(nextHist);
+      setActiveTab(nextTab);
+    },
+    []
+  );
+
+  const resolveBackTarget = useCallback((current: ActiveTab, history: ActiveTab[]) => {
+    const allowedAdmin = isAdminAccount(userRef.current);
+    const nextHist = [...history];
+    while (nextHist.length > 0) {
+      const candidate = nextHist.pop()!;
+      if (candidate === current) continue;
+      // Settings must always return to Chat or Home (never another settings page)
+      if (current === 'settings' && candidate === 'settings') continue;
+      if (current === 'settings' && candidate !== 'chat' && candidate !== 'home') continue;
+      if (candidate === 'admin' && !allowedAdmin) continue;
+      return { target: candidate, remaining: nextHist };
+    }
+    return { target: 'home' as ActiveTab, remaining: [] as ActiveTab[] };
+  }, []);
+
+  const navigateBack = useCallback((): boolean => {
+    const current = activeTabRef.current;
+    if (current === 'home') {
+      return false;
+    }
+    const { target, remaining } = resolveBackTarget(current, tabHistoryRef.current);
+    tabHistoryRef.current = remaining;
+    activeTabRef.current = target;
+    setTabHistory(remaining);
+    setActiveTab(target);
+    return true;
+  }, [resolveBackTarget]);
+
   // Strict Mode-Lock: leaving Agent Mode or signing out immediately stops live voice listening
   useEffect(() => {
     if (mode !== 'agent' || !user) {
@@ -188,55 +278,60 @@ export default function App() {
   }, [mode, user]);
 
   useEffect(() => {
+    let disposed = false;
     let listener: { remove: () => void } | undefined;
+
     void CapApp.addListener('backButton', () => {
-      if (pendingConfirm) {
+      if (pendingConfirmRef.current) {
         setPendingConfirm(null);
         return;
       }
-      if (topUpOpen) {
+      if (topUpOpenRef.current) {
         setTopUpOpen(false);
         setLimitExhaustedMode(null);
         return;
       }
-      if (mobileMenuOpen) {
+      if (mobileMenuOpenRef.current) {
         setMobileMenuOpen(false);
         return;
       }
-      if (activeTab === 'settings' || activeTab === 'admin') {
-        setActiveTab('chat');
-        return;
-      }
-      if (activeTab === 'chat') {
-        setActiveTab('home');
-        return;
-      }
-      if (activeTab === 'home') {
+      if (!navigateBack()) {
         void CapApp.exitApp();
       }
     }).then((h) => {
+      if (disposed) {
+        h.remove();
+        return;
+      }
       listener = h;
     });
 
     return () => {
+      disposed = true;
       listener?.remove();
     };
-  }, [pendingConfirm, topUpOpen, mobileMenuOpen, activeTab]);
+  }, [navigateBack]);
 
   useEffect(() => {
     return subscribeToAuthState((nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
+      if (nextUser) {
+        setAuthError(null);
+      }
       if (!nextUser) {
         setUsage(createEmptyUsage());
-        setActiveTab('chat');
+        navigateToTab('chat', { reset: true });
       } else if (isAdminAccount(nextUser)) {
-        setActiveTab('admin');
+        navigateToTab('admin', { reset: true });
       } else {
-        setActiveTab((prev) => (prev === 'admin' ? 'chat' : prev));
+        setTabHistory((prev) => prev.filter((t) => t !== 'admin'));
+        if (activeTabRef.current === 'admin') {
+          navigateToTab('chat', { reset: true });
+        }
       }
     });
-  }, []);
+  }, [navigateToTab]);
 
   useEffect(() => {
     if (!authReady || !user) return;
@@ -249,12 +344,17 @@ export default function App() {
         unsubQuota = subscribeUserQuota(
           user.uid,
           (nextUsage) => setUsage(nextUsage),
-          (err) => setAuthError(err.message)
+          (err) => {
+            console.warn('Quota subscription error:', err.message);
+          }
         );
       })
       .catch((err) => {
         if (!cancelled) {
-          setAuthError(err instanceof Error ? err.message : 'অ্যাকাউন্ট তথ্য লোড করা যায়নি।');
+          console.warn(
+            'User account sync deferred:',
+            err instanceof Error ? err.message : String(err)
+          );
         }
       });
 
@@ -364,7 +464,7 @@ export default function App() {
     } catch {
       // Ignore storage error
     }
-    setActiveTab('home');
+    navigateToTab('home', { reset: true });
   };
 
   const handleNewChat = (targetMode?: AppMode) => {
@@ -378,13 +478,13 @@ export default function App() {
     const emptyExisting = threads.find((t) => t.messages.length === 0);
     if (emptyExisting) {
       setActiveThreadId(emptyExisting.id);
-      setActiveTab('chat');
+      navigateToTab('chat');
       return;
     }
     const fresh = createThread();
     setThreads((prev) => [fresh, ...prev]);
     setActiveThreadId(fresh.id);
-    setActiveTab('chat');
+    navigateToTab('chat');
   };
 
   const handleDeleteThread = (id: string) => {
@@ -423,16 +523,15 @@ export default function App() {
     setAuthLoading(true);
     try {
       const signedInUser = await signInWithGoogleAccount();
-      await ensureUserAccountDoc(signedInUser);
       try {
         localStorage.setItem(ONBOARDED_KEY, '1');
       } catch {
         // Ignore storage error
       }
       if (isAdminAccount(signedInUser)) {
-        setActiveTab('admin');
+        navigateToTab('admin', { reset: true });
       } else {
-        setActiveTab('chat');
+        navigateToTab('chat', { reset: true });
       }
     } catch (err) {
       setAuthError(
@@ -910,8 +1009,10 @@ export default function App() {
 
   const isAdmin = isAdminAccount(user);
   const currentTab: ActiveTab = !isAdmin && activeTab === 'admin' ? 'chat' : activeTab;
-  const openAdminHandler = isAdmin ? () => setActiveTab('admin') : undefined;
+  const openAdminHandler = isAdmin ? () => navigateToTab('admin') : undefined;
   const showMobileHeader = currentTab === 'settings' || currentTab === 'admin';
+  const backTarget = resolveBackTarget(currentTab, tabHistory).target;
+  const backLabel = backTarget === 'chat' ? 'Back to Chat' : 'Back to Home';
 
   return (
     <div className="h-dvh w-full flex overflow-hidden bg-slate-50 dark:bg-[#0A0B10] text-slate-900 dark:text-white">
@@ -927,13 +1028,13 @@ export default function App() {
           onCloseMobile={() => setMobileMenuOpen(false)}
           onSelectThread={(id) => {
             setActiveThreadId(id);
-            setActiveTab('chat');
+            navigateToTab('chat');
           }}
           onNewChat={() => handleNewChat()}
           onDeleteThread={handleDeleteThread}
           onSelectTab={(nextTab) => {
             if (nextTab === 'admin' && !isAdmin) return;
-            setActiveTab(nextTab);
+            navigateToTab(nextTab);
           }}
           onSignOut={() => void handleSignOut()}
         />
@@ -943,15 +1044,25 @@ export default function App() {
         {/* Compact Mobile Top App Bar (Settings / Admin only) */}
         {showMobileHeader && (
           <header className="lg:hidden shrink-0 pt-safe border-b border-slate-200 dark:border-white/[0.07] bg-white/95 dark:bg-[#0E1018]/95 backdrop-blur-md">
-            <div className="h-[52px] px-2 flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(true)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] shrink-0"
-                aria-label="Open menu"
-              >
-                <Menu className="w-5 h-5" />
-              </button>
+            <div className="h-[52px] px-2 flex items-center justify-between gap-1">
+              <div className="flex items-center shrink-0">
+                <button
+                  type="button"
+                  onClick={() => navigateBack()}
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] shrink-0"
+                  aria-label={backLabel}
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(true)}
+                  className="min-h-[44px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] shrink-0"
+                  aria-label="Open menu"
+                >
+                  <Menu className="w-5 h-5" />
+                </button>
+              </div>
 
               <div className="flex-1 text-center min-w-0">
                 <div className="text-sm font-semibold truncate text-slate-900 dark:text-white">
@@ -962,7 +1073,7 @@ export default function App() {
               <div className="flex items-center shrink-0">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('home')}
+                  onClick={() => navigateToTab('home')}
                   className="min-h-[44px] px-3 rounded-full text-xs font-semibold text-slate-900 dark:text-[#C8F32B] hover:bg-slate-100 dark:hover:bg-white/[0.06] whitespace-nowrap"
                 >
                   Home
@@ -987,14 +1098,14 @@ export default function App() {
             onStartChat={(targetMode) => handleNewChat(targetMode)}
             onOpenThread={(id) => {
               setActiveThreadId(id);
-              setActiveTab('chat');
+              navigateToTab('chat');
             }}
             onOpenTopUp={() => {
               setLimitExhaustedMode(null);
               setTopUpOpen(true);
             }}
             onOpenAdmin={openAdminHandler}
-            onOpenSettings={() => setActiveTab('settings')}
+            onOpenSettings={() => navigateToTab('settings')}
           />
         ) : currentTab === 'admin' && isAdmin ? (
           <AdminPanelView
@@ -1003,7 +1114,8 @@ export default function App() {
             clientSettings={clientSettings}
             onSaveClientSettings={handleSaveClientSettings}
             onPublicConfigRefresh={() => void refreshPublicConfig()}
-            onBackToChat={() => setActiveTab('chat')}
+            onBackToChat={() => navigateBack()}
+            backLabel={backLabel}
           />
         ) : currentTab === 'settings' ? (
           <SettingsView
@@ -1023,7 +1135,8 @@ export default function App() {
               setTopUpOpen(true);
             }}
             onOpenAccessibilitySettings={() => void openAndroidAccessibilitySettings()}
-            onBackToChat={() => setActiveTab('chat')}
+            onBackToChat={() => navigateBack()}
+            backLabel={backLabel}
             onSignOut={() => void handleSignOut()}
           />
         ) : (
@@ -1047,7 +1160,7 @@ export default function App() {
             onStopGenerating={() => abortRef.current?.abort()}
             onRetryLast={handleRetryLast}
             onClearChat={handleClearChat}
-            onBackHome={() => setActiveTab('home')}
+            onBackHome={() => navigateBack()}
             onOpenMenu={() => setMobileMenuOpen(true)}
             onOpenAdmin={openAdminHandler}
             onOpenTopUp={() => {

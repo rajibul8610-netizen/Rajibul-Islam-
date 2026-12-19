@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import {
   AdminConfigResponse,
   AdminPaymentRequest,
@@ -11,20 +12,42 @@ import {
   TopUpInvoiceRecord,
 } from '../types/chat';
 
-function resolveApiBase(backendUrl: string): string {
+export const DEFAULT_NATIVE_BACKEND_URL =
+  'https://ais-pre-ooyttthacvgzsq26xp763r-363435015510.asia-east1.run.app';
+
+export function getEffectiveBackendUrl(backendUrl: string): string {
   const trimmed = backendUrl.trim().replace(/\/+$/, '');
-  if (!trimmed) {
-    const envUrl = (import.meta.env.VITE_BACKEND_URL || '').trim().replace(/\/+$/, '');
-    return envUrl;
+  if (trimmed) return trimmed;
+  const envUrl = (import.meta.env.VITE_BACKEND_URL || '').trim().replace(/\/+$/, '');
+  if (envUrl) return envUrl;
+  if (Capacitor.isNativePlatform()) {
+    return DEFAULT_NATIVE_BACKEND_URL;
   }
-  return trimmed;
+  return '';
 }
+
+function resolveApiBase(backendUrl: string): string {
+  return getEffectiveBackendUrl(backendUrl);
+}
+
+function isHtmlResponse(res: Response, text: string): boolean {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  const trimmed = text.trimStart().toLowerCase();
+  return (
+    ct.includes('text/html') ||
+    trimmed.startsWith('<!doctype') ||
+    trimmed.startsWith('<html')
+  );
+}
+
+const SERVER_UNAVAILABLE_MSG =
+  'ব্যাকএন্ড সার্ভার এখনো লাইভ নেই (অথবা 404/HTML আসছে)। AI Studio-তে একবার Publish বাটনে ক্লিক করে সার্ভার চালু করুন, তারপর Retry দিন।';
 
 async function parseError(res: Response, fallback: string): Promise<string> {
   try {
     const text = await res.text();
-    if (!text || text.trim().startsWith('<!DOCTYPE') || text.trim().startsWith('<html')) {
-      return 'সার্ভার URL সঠিক নয় অথবা ব্যাকএণ্ড সার্ভার অফলাইন আছে। Admin Panel থেকে সঠিক Backend Server URL সেট করুন।';
+    if (!text || isHtmlResponse(res, text)) {
+      return SERVER_UNAVAILABLE_MSG;
     }
     const data = JSON.parse(text) as { error?: string; message?: string };
     return data.error || data.message || fallback;
@@ -33,13 +56,33 @@ async function parseError(res: Response, fallback: string): Promise<string> {
   }
 }
 
+async function parseJsonResponse<T>(res: Response, fallback: string): Promise<T> {
+  const text = await res.text();
+  if (isHtmlResponse(res, text)) {
+    throw new Error(SERVER_UNAVAILABLE_MSG);
+  }
+  if (!res.ok) {
+    try {
+      const data = JSON.parse(text) as { error?: string; message?: string };
+      throw new Error(data.error || data.message || fallback);
+    } catch (err) {
+      if (err instanceof Error && err.message !== fallback && !(err instanceof SyntaxError)) {
+        throw err;
+      }
+      throw new Error(`${fallback} (HTTP ${res.status})`);
+    }
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(SERVER_UNAVAILABLE_MSG);
+  }
+}
+
 export async function fetchPublicConfig(backendUrl: string): Promise<PublicAppConfig> {
   const base = resolveApiBase(backendUrl);
   const res = await fetch(`${base}/api/public/config`);
-  if (!res.ok) {
-    throw new Error(await parseError(res, 'কনফিগ লোড করা যায়নি'));
-  }
-  return (await res.json()) as PublicAppConfig;
+  return parseJsonResponse<PublicAppConfig>(res, 'কনফিগ লোড করা যায়নি');
 }
 
 export async function sendProxyChat(params: {
@@ -85,16 +128,12 @@ export async function sendProxyChat(params: {
     signal,
   });
 
-  if (!res.ok) {
-    throw new Error(await parseError(res, 'AI রিকোয়েস্ট ব্যর্থ হয়েছে'));
-  }
-
-  return (await res.json()) as {
+  return parseJsonResponse<{
     content: string;
     model: string;
     providerId: string;
     displayName: string;
-  };
+  }>(res, 'AI রিকোয়েস্ট ব্যর্থ হয়েছে');
 }
 
 export async function submitServerPaymentRequest(
@@ -115,10 +154,10 @@ export async function submitServerPaymentRequest(
     },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) {
-    throw new Error(await parseError(res, 'পেমেন্ট অনুরোধ জমা দেওয়া যায়নি'));
-  }
-  const data = (await res.json()) as { record: TopUpInvoiceRecord };
+  const data = await parseJsonResponse<{ record: TopUpInvoiceRecord }>(
+    res,
+    'পেমেন্ট অনুরোধ জমা দেওয়া যায়নি'
+  );
   return data.record;
 }
 
@@ -130,10 +169,7 @@ export async function fetchAdminConfig(
   const res = await fetch(`${base}/api/admin/config`, {
     headers: { Authorization: `Bearer ${idToken}` },
   });
-  if (!res.ok) {
-    throw new Error(await parseError(res, 'Failed to load admin config'));
-  }
-  return (await res.json()) as AdminConfigResponse;
+  return parseJsonResponse<AdminConfigResponse>(res, 'Failed to load admin config');
 }
 
 export async function saveAdminConfig(
@@ -158,10 +194,7 @@ export async function saveAdminConfig(
     },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) {
-    throw new Error(await parseError(res, 'Failed to save admin config'));
-  }
-  return (await res.json()) as AdminConfigResponse;
+  return parseJsonResponse<AdminConfigResponse>(res, 'Failed to save admin config');
 }
 
 export async function fetchAdminPayments(
@@ -172,10 +205,10 @@ export async function fetchAdminPayments(
   const res = await fetch(`${base}/api/admin/payments`, {
     headers: { Authorization: `Bearer ${idToken}` },
   });
-  if (!res.ok) {
-    throw new Error(await parseError(res, 'Failed to load payment queue'));
-  }
-  const data = (await res.json()) as { payments: AdminPaymentRequest[] };
+  const data = await parseJsonResponse<{ payments: AdminPaymentRequest[] }>(
+    res,
+    'Failed to load payment queue'
+  );
   return data.payments ?? [];
 }
 
@@ -239,10 +272,10 @@ export async function testAdminProvider(
     },
     body: JSON.stringify(payload),
   });
-  return (await res.json()) as {
+  return parseJsonResponse<{
     ok: boolean;
     latencyMs: number;
     replyPreview?: string;
     error?: string;
-  };
+  }>(res, 'Provider test failed');
 }
