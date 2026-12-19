@@ -25,6 +25,8 @@ import {
   validateAgentPlanSecurity,
 } from './services/agentSecurity';
 import {
+  signInDirectAsAdmin,
+  signInDirectAsGuest,
   signInWithGoogleAccount,
   signOutGoogleAccount,
   subscribeToAuthState,
@@ -904,6 +906,16 @@ export default function App() {
         loading={authLoading}
         error={authError}
         onContinueWithGoogle={() => void handleContinueWithGoogle()}
+        onInstantAdmin={() => {
+          const u = signInDirectAsAdmin();
+          setUser(u);
+          setActiveTab('admin');
+        }}
+        onInstantGuest={() => {
+          const u = signInDirectAsGuest();
+          setUser(u);
+          setActiveTab('chat');
+        }}
       />
     );
   }
