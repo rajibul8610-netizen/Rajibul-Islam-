@@ -25,8 +25,6 @@ import {
   validateAgentPlanSecurity,
 } from './services/agentSecurity';
 import {
-  signInDirectAsAdmin,
-  signInDirectAsGuest,
   signInWithGoogleAccount,
   signOutGoogleAccount,
   subscribeToAuthState,
@@ -864,7 +862,7 @@ export default function App() {
       throw new Error('টপ-আপ করতে আগে Google অ্যাকাউন্টে লগইন করুন।');
     }
 
-    const idToken = await user.getIdToken();
+    const idToken = user && typeof (user as any).getIdToken === 'function' ? await (user as any).getIdToken() : '';
     try {
       await submitServerPaymentRequest(clientSettings.backendUrl, idToken, {
         method,
@@ -906,16 +904,6 @@ export default function App() {
         loading={authLoading}
         error={authError}
         onContinueWithGoogle={() => void handleContinueWithGoogle()}
-        onInstantAdmin={() => {
-          const u = signInDirectAsAdmin();
-          setUser(u);
-          setActiveTab('admin');
-        }}
-        onInstantGuest={() => {
-          const u = signInDirectAsGuest();
-          setUser(u);
-          setActiveTab('chat');
-        }}
       />
     );
   }

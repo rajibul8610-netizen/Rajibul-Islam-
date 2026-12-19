@@ -107,6 +107,13 @@ const EMPTY_DRAFT: AdminProviderInput = {
   enabled: true,
 };
 
+async function getSafeToken(u: FirebaseUser): Promise<string> {
+  if (u && typeof (u as any).getIdToken === 'function') {
+    return await (u as any).getIdToken();
+  }
+  return '';
+}
+
 export function AdminPanelView({
   user,
   backendUrl,
@@ -154,7 +161,7 @@ export function AdminPanelView({
   }, [clientSettings.backendUrl]);
 
   const loadConfig = useCallback(async () => {
-    const idToken = await user.getIdToken();
+    const idToken = await getSafeToken(user);
     const cfg = await fetchAdminConfig(backendUrl, idToken);
     setProviders(cfg.providers);
     setDefaultChatProviderId(cfg.defaultChatProviderId);
@@ -234,7 +241,7 @@ export function AdminPanelView({
         maxTokens: cleanMaxTokens ? String(cleanMaxTokens) : '',
       });
 
-      const idToken = await user.getIdToken();
+      const idToken = await getSafeToken(user);
       const updated = await saveAdminConfig(backendUrl, idToken, {
         providers: nextProviders,
         defaultChatProviderId: nextChatId,
@@ -312,7 +319,7 @@ export function AdminPanelView({
     setTestingId(p.id);
     setTestResult(null);
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await getSafeToken(user);
       const res = await testAdminProvider(backendUrl, idToken, {
         id: p.id,
         adapterType: p.adapterType,
@@ -337,7 +344,7 @@ export function AdminPanelView({
     setStatusMessage(null);
     try {
       await approvePaymentRequestInFirestore(reqItem);
-      const idToken = await user.getIdToken();
+      const idToken = await getSafeToken(user);
       await approveServerPayment(backendUrl, idToken, reqItem.trxId);
       setStatusMessage(
         `${reqItem.trxId} অনুমোদিত হয়েছে (+${reqItem.creditsAdded} Cr -> ${reqItem.userEmail})।`
@@ -358,7 +365,7 @@ export function AdminPanelView({
     try {
       const reason = 'Transaction ID unmatched or not received.';
       await rejectPaymentRequestInFirestore(reqItem, reason);
-      const idToken = await user.getIdToken();
+      const idToken = await getSafeToken(user);
       await rejectServerPayment(backendUrl, idToken, reqItem.trxId, reason);
       setStatusMessage(`${reqItem.trxId} বাতিল (Rejected) করা হয়েছে।`);
       setTimeout(() => setStatusMessage(null), 2800);
